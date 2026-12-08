@@ -14,6 +14,26 @@ enum class TransitLegMode(val label: String) {
     val isTransit: Boolean get() = this != WALK
 }
 
+enum class TransitTimingMode(
+    val label: String,
+    val description: String,
+) {
+    WAIT_FOR_SCHEDULE(
+        label = "Wait for Schedule",
+        description = "Hold at stop/terminal until scheduled departure",
+    ),
+    START_EARLY_ADAPT(
+        label = "Start Early (Adapt)",
+        description = "Move right away from your start time & adapt to changes",
+    ),
+}
+
+enum class StairPhase(val label: String) {
+    NONE(""),
+    ASCENDING("Climbing stairs"),
+    DESCENDING("Going down stairs"),
+}
+
 data class TransitStop(
     val name: String,
     val code: String? = null,
@@ -21,6 +41,7 @@ data class TransitStop(
     val arrivalEpochSec: Long? = null,
     val departureEpochSec: Long? = null,
     val isRealTime: Boolean = false,
+    val stopId: String? = null,
 )
 
 data class TransitLeg(
@@ -41,6 +62,8 @@ data class TransitLeg(
     val alightingStop: TransitStop? = null,
     val intermediateStops: List<TransitStop> = emptyList(),
     val polyline: List<LatLng> = emptyList(),
+    val tripId: String? = null,
+    val elevations: List<Double> = emptyList(),
 )
 
 data class TransitItinerary(
@@ -69,6 +92,14 @@ data class TransitPlaybackState(
     val isDwellingAtStop: Boolean = false,
     val isRealTime: Boolean = false,
     val speedMultiplier: Float = 1f,
+    val timingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+    val isWaitingForDeparture: Boolean = false,
+    val scheduledDepartureEpochSec: Long? = null,
+    val waitRemainingSeconds: Long = 0L,
+    val delayMinutes: Int? = null,
+    val stairPhase: StairPhase = StairPhase.NONE,
+    val currentAltitudeMeters: Double = 350.0,
+    val verticalOffsetMeters: Double = 0.0,
 )
 
 data class NearbyTransitStop(

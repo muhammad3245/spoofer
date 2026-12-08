@@ -463,12 +463,13 @@ class TransitRepository
                         if (start != null && end != null && haversineMeters(start, end) > 25.0) {
                             val snapped =
                                 runCatching {
-                                    directionsRepo.getRoute(start, end, TransportMode.WALK).polyline
+                                    directionsRepo.getRoute(start, end, TransportMode.WALK)
                                 }.getOrNull()
-                            if (!snapped.isNullOrEmpty()) {
+                            if (snapped != null && snapped.polyline.isNotEmpty()) {
                                 return@map leg.copy(
-                                    polyline = snapped,
-                                    distanceMeters = computePolylineDistance(snapped).toInt().coerceAtLeast(leg.distanceMeters),
+                                    polyline = snapped.polyline,
+                                    elevations = snapped.elevations,
+                                    distanceMeters = computePolylineDistance(snapped.polyline).toInt().coerceAtLeast(leg.distanceMeters),
                                 )
                             }
                         }
@@ -683,6 +684,7 @@ class TransitRepository
                         alightingStop = alighting,
                         intermediateStops = inter,
                         polyline = normalizedPolyline,
+                        tripId = l.get("tripId")?.asStringOrNull(),
                     )
                 }
 
@@ -709,6 +711,7 @@ class TransitRepository
             val lon = obj.get("lon")?.asDouble ?: return null
             val name = obj.get("name")?.asStringOrNull() ?: "Stop"
             val code = obj.get("stopCode")?.asStringOrNull()
+            val stopId = obj.get("stopId")?.asStringOrNull()
             val arr = obj.get("arrival")?.asStringOrNull()?.let { parseIsoEpoch(it) }
             val dep = obj.get("departure")?.asStringOrNull()?.let { parseIsoEpoch(it) }
             return TransitStop(
@@ -718,6 +721,7 @@ class TransitRepository
                 arrivalEpochSec = arr,
                 departureEpochSec = if (isDeparture) dep ?: arr else dep,
                 isRealTime = obj.get("departureTimestampReason")?.asStringOrNull() == "REALTIME",
+                stopId = stopId,
             )
         }
 
@@ -1037,6 +1041,7 @@ class TransitRepository
                                     durationSeconds = walkRoute.durationSeconds,
                                     distanceMeters = walkRoute.distanceMeters,
                                     polyline = walkRoute.polyline,
+                                    elevations = walkRoute.elevations,
                                 ),
                             )
                         }
@@ -1048,6 +1053,52 @@ class TransitRepository
                         durationSeconds = legsOut.sumOf { it.durationSeconds }.coerceAtLeast(60),
                     )
                 }
+            }
+
+        suspend fun getLegLiveDepartureUpdate(
+            tripId: String?,
+            stopId: String?,
+            lineShortName: String?,
+        ): Pair<Long, Int>? =
+            withContext(Dispatchers.IO) {
+                if (!tripId.isNullOrBlank()) {
+                    val encoded = java.net.URLEncoder.encode(tripId, "UTF-8")
+                    val url = "https://api.transitous.org/api/v1/trip?tripId=$encoded"
+                    val request = Request.Builder().url(url).header("User-Agent", "SpooferProAndroid/1.4").build()
+                    runCatching {
+                        okHttpClient.newCall(request).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val body = resp.body?.string() ?: return@use null
+                            val root = gson.fromJson(body, JsonObject::class.java) ?: return@use null
+                            val leg =
+                                root.getAsJsonArray("legs")
+                                    ?.firstOrNull()
+                                    ?.asJsonObject
+                                    ?: return@use null
+                            val depEpoch =
+                                leg.get("startTime")?.asStringOrNull()?.let { parseIsoEpoch(it) }
+                                    ?: return@use null
+                            val schedDep = leg.get("scheduledStartTime")?.asStringOrNull()?.let { parseIsoEpoch(it) }
+                            val delayMin =
+                                if (schedDep != null) ((depEpoch - schedDep) / 60L).toInt() else 0
+                            depEpoch to delayMin
+                        }
+                    }.getOrNull()?.let { return@withContext it }
+                }
+
+                if (!stopId.isNullOrBlank()) {
+                    val departures = runCatching { getStopDepartures(stopId) }.getOrDefault(emptyList())
+                    val matching =
+                        if (!lineShortName.isNullOrBlank()) {
+                            departures.firstOrNull { it.routeShortName.equals(lineShortName, ignoreCase = true) }
+                        } else {
+                            departures.firstOrNull()
+                        }
+                    if (matching != null) {
+                        return@withContext matching.departureEpochSec to matching.delayMinutes
+                    }
+                }
+                null
             }
 
         private fun JsonElement?.asArrayOrNull(): JsonArray? = if (this != null && isJsonArray) asJsonArray else null

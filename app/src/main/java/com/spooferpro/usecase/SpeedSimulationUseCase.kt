@@ -3,6 +3,7 @@ package com.spooferpro.usecase
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.DirectionsRepository
 import com.spooferpro.data.RouteInfo
+import com.spooferpro.model.StairPhase
 import com.spooferpro.model.TransportMode
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,6 +19,8 @@ class SpeedSimulationUseCase
         private val directionsRepo: DirectionsRepository,
     ) {
         private var polylinePoints: List<LatLng> = emptyList()
+        private var elevations: List<Double> = emptyList()
+        private var activeTransportMode: TransportMode = TransportMode.CAR
         private var currentSegmentIndex = 0
         private var progressAlongSegment = 0.0
         private var lastBearing = 0f
@@ -25,6 +28,7 @@ class SpeedSimulationUseCase
         private var pauseRemainingMs = 0L
         private var pausedAtVertex = mutableSetOf<Int>()
         private var intersectionVertices = emptySet<Int>()
+        private var stepPhaseAccumRad = 0.0
         var totalDistanceTraveled = 0.0
             private set
 
@@ -48,25 +52,31 @@ class SpeedSimulationUseCase
             stopAndGoEnabled: Boolean = false,
         ): RouteInfo {
             val route = directionsRepo.getRoute(origin, destination, transportMode)
-            initializePolyline(route.polyline, stopAndGoEnabled)
+            activeTransportMode = transportMode
+            initializePolyline(route.polyline, stopAndGoEnabled, route.elevations)
             return route
         }
 
         fun initializeCustomPolyline(
             polyline: List<LatLng>,
             stopAndGoEnabled: Boolean = false,
+            customElevations: List<Double> = emptyList(),
         ) {
-            initializePolyline(polyline, stopAndGoEnabled)
+            activeTransportMode = TransportMode.WALK
+            initializePolyline(polyline, stopAndGoEnabled, customElevations)
         }
 
         private fun initializePolyline(
             polyline: List<LatLng>,
             stopAndGoEnabled: Boolean,
+            routeElevations: List<Double>,
         ) {
             polylinePoints = polyline
+            elevations = if (routeElevations.size == polyline.size) routeElevations else emptyList()
             currentSegmentIndex = 0
             progressAlongSegment = 0.0
             totalDistanceTraveled = 0.0
+            stepPhaseAccumRad = 0.0
             stopAndGoActive = stopAndGoEnabled
             pauseRemainingMs = 0L
             pausedAtVertex.clear()
@@ -88,16 +98,21 @@ class SpeedSimulationUseCase
             if (stopAndGoActive && pauseRemainingMs > 0L) {
                 pauseRemainingMs = (pauseRemainingMs - deltaMs).coerceAtLeast(0L)
                 val pos = polylinePoints[currentSegmentIndex]
+                val alt = sampleElevation(currentSegmentIndex, 0.0)
                 return MovementResult(
                     position = pos,
                     bearing = lastBearing,
                     totalDistance = totalDistanceTraveled,
                     arrived = false,
                     isPausedAtIntersection = true,
+                    altitudeMeters = alt,
+                    stairPhase = StairPhase.NONE,
                 )
             }
 
-            var remainingMeters = distanceThisTickMeters.toDouble().coerceAtLeast(0.0)
+            stepPhaseAccumRad += (deltaMs / 1000.0) * 5.8
+            val (slopeScale, activeStairPhase) = currentSlopeInfo()
+            var remainingMeters = (distanceThisTickMeters.toDouble() * slopeScale).coerceAtLeast(0.0)
 
             while (remainingMeters > 0 && currentSegmentIndex < polylinePoints.lastIndex) {
                 val segStart = polylinePoints[currentSegmentIndex]
@@ -116,7 +131,15 @@ class SpeedSimulationUseCase
                     val fraction = (progressAlongSegment / segLength).coerceIn(0.0, 1.0)
                     val position = interpolate(segStart, segEnd, fraction)
                     lastBearing = normalizeBearing(calculateBearing(segStart, segEnd))
-                    return MovementResult(position, lastBearing, totalDistanceTraveled, arrived = false)
+                    val cadencedAlt = sampleElevationWithCadence(currentSegmentIndex, fraction, activeStairPhase)
+                    return MovementResult(
+                        position = position,
+                        bearing = lastBearing,
+                        totalDistance = totalDistanceTraveled,
+                        arrived = false,
+                        altitudeMeters = cadencedAlt,
+                        stairPhase = activeStairPhase,
+                    )
                 } else {
                     remainingMeters -= remainingInSeg
                     totalDistanceTraveled += remainingInSeg
@@ -135,23 +158,78 @@ class SpeedSimulationUseCase
                             totalDistance = totalDistanceTraveled,
                             arrived = false,
                             isPausedAtIntersection = true,
+                            altitudeMeters = sampleElevation(currentSegmentIndex, 0.0),
+                            stairPhase = StairPhase.NONE,
                         )
                     }
                 }
             }
 
-            return MovementResult(polylinePoints.last(), lastBearing, totalDistanceTraveled, arrived = true)
+            return MovementResult(
+                position = polylinePoints.last(),
+                bearing = lastBearing,
+                totalDistance = totalDistanceTraveled,
+                arrived = true,
+                altitudeMeters = sampleElevation(polylinePoints.lastIndex, 0.0),
+                stairPhase = StairPhase.NONE,
+            )
         }
 
         fun reverseAndRestart() {
             if (polylinePoints.size < 2) return
             polylinePoints = polylinePoints.reversed()
+            if (elevations.size == polylinePoints.size) {
+                elevations = elevations.reversed()
+            }
             currentSegmentIndex = 0
             progressAlongSegment = 0.0
             pauseRemainingMs = 0L
             pausedAtVertex.clear()
             intersectionVertices = detectIntersections(polylinePoints)
             lastBearing = normalizeBearing(calculateBearing(polylinePoints[0], polylinePoints[1]))
+        }
+
+        private fun currentSlopeInfo(): Pair<Double, StairPhase> {
+            if (activeTransportMode != TransportMode.WALK ||
+                elevations.size != polylinePoints.size ||
+                currentSegmentIndex >= polylinePoints.lastIndex
+            ) {
+                return 1.0 to StairPhase.NONE
+            }
+            val segLen = distanceBetween(polylinePoints[currentSegmentIndex], polylinePoints[currentSegmentIndex + 1])
+            if (segLen < 2.0) return 1.0 to StairPhase.NONE
+            val elevDelta = elevations[currentSegmentIndex + 1] - elevations[currentSegmentIndex]
+            val grade = elevDelta / segLen
+            return when {
+                grade >= 0.08 && elevDelta >= 1.0 -> 0.78 to StairPhase.ASCENDING
+                grade <= -0.08 && elevDelta <= -1.0 -> 0.85 to StairPhase.DESCENDING
+                else -> 1.0 to StairPhase.NONE
+            }
+        }
+
+        private fun sampleElevation(
+            index: Int,
+            fraction: Double,
+        ): Double {
+            if (elevations.size != polylinePoints.size || elevations.isEmpty()) return DEFAULT_ALTITUDE_M
+            val clampedIdx = index.coerceIn(0, elevations.lastIndex)
+            val nextIdx = (clampedIdx + 1).coerceAtMost(elevations.lastIndex)
+            return elevations[clampedIdx] + (elevations[nextIdx] - elevations[clampedIdx]) * fraction
+        }
+
+        private fun sampleElevationWithCadence(
+            index: Int,
+            fraction: Double,
+            phase: StairPhase,
+        ): Double {
+            val base = sampleElevation(index, fraction)
+            val bobAmp =
+                when {
+                    phase != StairPhase.NONE -> 0.07
+                    activeTransportMode == TransportMode.WALK -> 0.025
+                    else -> 0.0
+                }
+            return base + sin(stepPhaseAccumRad) * bobAmp
         }
 
         private fun detectIntersections(points: List<LatLng>): Set<Int> {
@@ -174,6 +252,7 @@ class SpeedSimulationUseCase
 
         companion object {
             private const val EARTH_RADIUS = 6_371_000.0
+            private const val DEFAULT_ALTITUDE_M = 350.0
 
             fun distanceBetween(
                 a: LatLng,
@@ -225,4 +304,6 @@ data class MovementResult(
     val totalDistance: Double,
     val arrived: Boolean,
     val isPausedAtIntersection: Boolean = false,
+    val altitudeMeters: Double = 350.0,
+    val stairPhase: StairPhase = StairPhase.NONE,
 )

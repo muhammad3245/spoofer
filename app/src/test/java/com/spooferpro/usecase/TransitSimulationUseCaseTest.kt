@@ -1,10 +1,12 @@
 package com.spooferpro.usecase
 
 import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.model.StairPhase
 import com.spooferpro.model.TransitItinerary
 import com.spooferpro.model.TransitLeg
 import com.spooferpro.model.TransitLegMode
 import com.spooferpro.model.TransitStop
+import com.spooferpro.model.TransitTimingMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -141,5 +143,192 @@ class TransitSimulationUseCaseTest {
         assertTrue("Expected nextStopName to track University Station", sawMidNextStop)
         assertTrue("Expected intermediate dwell pause at University Station", sawIntermediateDwell)
         assertNotNull("Expected train leg to reach SAIT Station", arrivedTick)
+    }
+
+    @Test
+    fun `wait for schedule holds at terminal until departure time then boards`() {
+        val walkStart = LatLng(51.0450, -114.0700)
+        val terminal = LatLng(51.0452, -114.0700)
+        val endStop = LatLng(51.0550, -114.0700)
+
+        val tStart = 1_000_000L
+        val scheduledDep = tStart + 120L
+
+        val itinerary =
+            TransitItinerary(
+                id = "sched-wait",
+                source = "Transitous GTFS-RT",
+                durationSeconds = 300,
+                distanceMeters = 1200,
+                transfers = 0,
+                startEpochSec = tStart,
+                endEpochSec = tStart + 300L,
+                isRealTime = true,
+                legs =
+                    listOf(
+                        TransitLeg(
+                            mode = TransitLegMode.WALK,
+                            durationSeconds = 15,
+                            distanceMeters = 22,
+                            startEpochSec = tStart,
+                            endEpochSec = tStart + 15L,
+                            polyline = listOf(walkStart, terminal),
+                        ),
+                        TransitLeg(
+                            mode = TransitLegMode.RAIL,
+                            lineShortName = "202 Blue Line",
+                            headsign = "Saddletowne",
+                            durationSeconds = 120,
+                            distanceMeters = 1100,
+                            startEpochSec = scheduledDep,
+                            endEpochSec = scheduledDep + 120L,
+                            boardingStop = TransitStop("City Hall Station", "CH", terminal, departureEpochSec = scheduledDep),
+                            alightingStop = TransitStop("Bridgeland", "BR", endStop, arrivalEpochSec = scheduledDep + 120L),
+                            polyline = listOf(terminal, endStop),
+                        ),
+                    ),
+            )
+
+        val sim = TransitSimulationUseCase()
+        sim.initialize(
+            selectedItinerary = itinerary,
+            multiplier = 1f,
+            mode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+            currentEpochSec = tStart,
+            defaultAltitudeMeters = 1045.0,
+        )
+
+        var sawAscendingStairs = false
+        var sawWaitingState = false
+        var departedAfterSchedule = false
+        for (sec in 0 until 260) {
+            val res = sim.tick(1000L) ?: break
+            if (res.playbackState.stairPhase == StairPhase.ASCENDING) {
+                sawAscendingStairs = true
+            }
+            if (res.playbackState.isWaitingForDeparture) {
+                sawWaitingState = true
+                assertEquals(0f, res.speedMps, 0.001f)
+            } else if (sawWaitingState && res.playbackState.currentLegMode == TransitLegMode.RAIL && res.speedMps > 1f) {
+                departedAfterSchedule = true
+            }
+            if (res.arrived) break
+        }
+
+        assertTrue("Expected station stairs climb for rail platform", sawAscendingStairs)
+        assertTrue("Expected waiting at City Hall Station before scheduled departure", sawWaitingState)
+        assertTrue("Expected train to depart once scheduled time arrived", departedAfterSchedule)
+    }
+
+    @Test
+    fun `start early adapt begins immediately and adapts when schedule delays or mode switches`() {
+        val board = LatLng(51.0452, -114.0700)
+        val endStop = LatLng(51.0550, -114.0700)
+        val nowEpoch = 2_000_000L
+        val futureSched = nowEpoch + 600L
+
+        val itinerary =
+            TransitItinerary(
+                id = "early-adapt",
+                source = "Transitous GTFS-RT",
+                durationSeconds = 180,
+                distanceMeters = 1100,
+                transfers = 0,
+                startEpochSec = futureSched,
+                endEpochSec = futureSched + 180L,
+                isRealTime = true,
+                legs =
+                    listOf(
+                        TransitLeg(
+                            mode = TransitLegMode.SUBWAY,
+                            lineShortName = "Metro 1",
+                            durationSeconds = 120,
+                            distanceMeters = 1100,
+                            startEpochSec = futureSched,
+                            endEpochSec = futureSched + 120L,
+                            boardingStop = TransitStop("Central Metro", "CM", board, departureEpochSec = futureSched),
+                            alightingStop = TransitStop("North Metro", "NM", endStop),
+                            polyline = listOf(board, endStop),
+                        ),
+                    ),
+            )
+
+        val sim = TransitSimulationUseCase()
+        sim.initialize(
+            selectedItinerary = itinerary,
+            multiplier = 1f,
+            mode = TransitTimingMode.START_EARLY_ADAPT,
+            currentEpochSec = nowEpoch,
+            defaultAltitudeMeters = 100.0,
+        )
+
+        var sawDescendingStairs = false
+        var beganMovingEarly = false
+        for (i in 0 until 40) {
+            val res = sim.tick(1000L) ?: break
+            if (res.playbackState.stairPhase == StairPhase.DESCENDING) {
+                sawDescendingStairs = true
+                assertTrue("Expected negative underground offset during subway descent", res.playbackState.verticalOffsetMeters < 0.0)
+            }
+            assertFalse("Start Early mode must not hold for full 10m future schedule", res.playbackState.isWaitingForDeparture)
+            if (res.speedMps > 2f) {
+                beganMovingEarly = true
+                break
+            }
+        }
+
+        assertTrue("Expected subway descending stairs before platform boarding", sawDescendingStairs)
+        assertTrue("Expected subway to start moving early without 10-minute wait", beganMovingEarly)
+    }
+
+    @Test
+    fun `switching from wait for schedule to start early skips remaining wait`() {
+        val board = LatLng(51.0452, -114.0700)
+        val endStop = LatLng(51.0550, -114.0700)
+        val nowEpoch = 3_000_000L
+        val futureSched = nowEpoch + 600L
+
+        val itinerary =
+            TransitItinerary(
+                id = "switch-live",
+                source = "Transitous",
+                durationSeconds = 120,
+                distanceMeters = 1100,
+                transfers = 0,
+                startEpochSec = futureSched,
+                endEpochSec = futureSched + 120L,
+                legs =
+                    listOf(
+                        TransitLeg(
+                            mode = TransitLegMode.BUS,
+                            lineShortName = "301",
+                            durationSeconds = 120,
+                            distanceMeters = 1100,
+                            startEpochSec = futureSched,
+                            endEpochSec = futureSched + 120L,
+                            boardingStop = TransitStop("Downtown Stop", "D1", board, departureEpochSec = futureSched),
+                            alightingStop = TransitStop("North Stop", "N1", endStop),
+                            polyline = listOf(board, endStop),
+                        ),
+                    ),
+            )
+
+        val sim = TransitSimulationUseCase()
+        sim.initialize(itinerary, multiplier = 1f, mode = TransitTimingMode.WAIT_FOR_SCHEDULE, currentEpochSec = nowEpoch)
+
+        val waitingTick = sim.tick(1000L)!!
+        assertTrue(waitingTick.playbackState.isWaitingForDeparture)
+
+        sim.updateTimingMode(TransitTimingMode.START_EARLY_ADAPT)
+        var movedAfterSwitch = false
+        for (i in 0 until 15) {
+            val res = sim.tick(1000L) ?: break
+            assertFalse(res.playbackState.isWaitingForDeparture)
+            if (res.speedMps > 1f) {
+                movedAfterSwitch = true
+                break
+            }
+        }
+        assertTrue("Expected switching to Start Early mode mid-wait to begin boarding right away", movedAfterSwitch)
     }
 }

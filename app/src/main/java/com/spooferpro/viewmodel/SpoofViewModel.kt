@@ -212,6 +212,7 @@ class SpoofViewModel
             multiplier: Float,
             destinationLabel: String? = null,
             loopRoute: Boolean = false,
+            timingMode: com.spooferpro.model.TransitTimingMode = com.spooferpro.model.TransitTimingMode.WAIT_FOR_SCHEDULE,
         ) {
             if (!refreshMockPermission()) {
                 _showSetupDialog.value = true
@@ -224,8 +225,18 @@ class SpoofViewModel
                     action = MockLocationService.ACTION_START_TRANSIT
                     putExtra(MockLocationService.EXTRA_MULTIPLIER, multiplier)
                     putExtra(MockLocationService.EXTRA_LOOP_ROUTE, loopRoute)
+                    putExtra(MockLocationService.EXTRA_TIMING_MODE, timingMode.name)
                 }
             application.startForegroundService(intent)
+        }
+
+        fun updateTransitTimingMode(mode: com.spooferpro.model.TransitTimingMode) {
+            val intent =
+                Intent(application, MockLocationService::class.java).apply {
+                    action = MockLocationService.ACTION_UPDATE_TRANSIT_TIMING_MODE
+                    putExtra(MockLocationService.EXTRA_TIMING_MODE, mode.name)
+                }
+            application.startService(intent)
         }
 
         fun togglePause() {
@@ -470,6 +481,7 @@ class SpoofViewModel
             walkOrigin: LatLng?,
             multiplier: Float,
             loopRoute: Boolean,
+            timingMode: com.spooferpro.model.TransitTimingMode = com.spooferpro.model.TransitTimingMode.START_EARLY_ADAPT,
         ) {
             viewModelScope.launch {
                 _isLoadingTransit.value = true
@@ -491,6 +503,7 @@ class SpoofViewModel
                         multiplier = multiplier,
                         destinationLabel = "${vehicle.routeShortName} -> ${vehicle.toStopName}",
                         loopRoute = loopRoute,
+                        timingMode = timingMode,
                     )
                 } else {
                     _transitError.value = "Could not load live trip path for ${vehicle.routeShortName}"
@@ -504,6 +517,7 @@ class SpoofViewModel
             walkOrigin: LatLng?,
             multiplier: Float,
             loopRoute: Boolean,
+            timingMode: com.spooferpro.model.TransitTimingMode = com.spooferpro.model.TransitTimingMode.WAIT_FOR_SCHEDULE,
         ) {
             val tid = departure.tripId ?: return
             viewModelScope.launch {
@@ -526,6 +540,7 @@ class SpoofViewModel
                         multiplier = multiplier,
                         destinationLabel = "${departure.routeShortName} ${departure.headsign}",
                         loopRoute = loopRoute,
+                        timingMode = timingMode,
                     )
                 } else {
                     _nearbyError.value = "Could not load route for ${departure.routeShortName}"

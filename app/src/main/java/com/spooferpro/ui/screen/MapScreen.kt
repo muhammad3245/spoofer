@@ -89,6 +89,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.GpxRouteManager
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.TransitTimingMode
 import com.spooferpro.ui.component.JoystickOverlay
 import com.spooferpro.ui.component.LocationInputField
 import com.spooferpro.ui.component.LocationSearchBar
@@ -131,6 +132,7 @@ fun MapScreen(
     val transportMode by mapViewModel.transportMode.collectAsState()
     val joySpeedKmh by mapViewModel.joySpeedKmh.collectAsState()
     val transitMultiplier by mapViewModel.transitSpeedMultiplier.collectAsState()
+    val transitTimingMode by mapViewModel.transitTimingMode.collectAsState()
     val totalDistanceTraveled by mapViewModel.totalDistanceTraveled.collectAsState()
     val currentHeading by mapViewModel.currentHeading.collectAsState()
 
@@ -312,6 +314,7 @@ fun MapScreen(
                         multiplier = transitMultiplier,
                         destinationLabel = targetAddress,
                         loopRoute = loopRoute,
+                        timingMode = transitTimingMode,
                     )
                 } else if (origin != null && targetLatLng != null) {
                     mapViewModel.setOrigin(origin)
@@ -488,6 +491,13 @@ fun MapScreen(
                         spoofViewModel.updateTransitSpeed(mult)
                     }
                 },
+                transitTimingMode = transitTimingMode,
+                onTransitTimingModeChange = { tMode ->
+                    mapViewModel.setTransitTimingMode(tMode)
+                    if (isSpoofing && spoofMode == SpoofMode.TRANSIT) {
+                        spoofViewModel.updateTransitTimingMode(tMode)
+                    }
+                },
                 transitPlaybackState = transitPlaybackState,
                 loopRoute = loopRoute,
                 onLoopRouteChange = { mapViewModel.setLoopRoute(it) },
@@ -530,7 +540,7 @@ fun MapScreen(
                 },
                 onBoardLiveVehicle = { vehicle ->
                     val walkOrig = currentSpoofedLocation ?: originLatLng
-                    spoofViewModel.boardLiveVehicle(vehicle, walkOrig, transitMultiplier, loopRoute)
+                    spoofViewModel.boardLiveVehicle(vehicle, walkOrig, transitMultiplier, loopRoute, transitTimingMode)
                 },
                 onSpoofItineraryNow = { itinerary ->
                     spoofViewModel.startTransitSpoof(
@@ -538,6 +548,7 @@ fun MapScreen(
                         multiplier = transitMultiplier,
                         destinationLabel = targetAddress,
                         loopRoute = loopRoute,
+                        timingMode = transitTimingMode,
                     )
                 },
             )
@@ -806,6 +817,19 @@ fun MapScreen(
                                 }
                             }
 
+                            if (nextTravelMode == SpoofMode.TRANSIT) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TransitTimingMode.entries.forEach { timingOption ->
+                                        FilterChip(
+                                            selected = transitTimingMode == timingOption,
+                                            onClick = { mapViewModel.setTransitTimingMode(timingOption) },
+                                            label = { Text(timingOption.label, style = MaterialTheme.typography.labelSmall) },
+                                        )
+                                    }
+                                }
+                            }
+
                             if (nextTravelMode == SpoofMode.TRANSIT && nextDestLatLng != null) {
                                 Spacer(Modifier.height(6.dp))
                                 if (isLoadingTransit) {
@@ -865,6 +889,7 @@ fun MapScreen(
                                                         multiplier = transitMultiplier,
                                                         destinationLabel = nextDestLabel,
                                                         loopRoute = loopRoute,
+                                                        timingMode = transitTimingMode,
                                                     )
                                                 }
                                             }
@@ -1149,7 +1174,7 @@ fun MapScreen(
             },
             onSpoofDepartureNow = { stop, dep ->
                 val walkOrig = currentSpoofedLocation ?: originLatLng
-                spoofViewModel.spoofDepartureNow(stop, dep, walkOrig, transitMultiplier, loopRoute)
+                spoofViewModel.spoofDepartureNow(stop, dep, walkOrig, transitMultiplier, loopRoute, transitTimingMode)
             },
             onDismiss = { showNearbySheet = false },
             sheetState = nearbySheetState,

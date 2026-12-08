@@ -1,12 +1,16 @@
 package com.spooferpro.usecase
 
 import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.model.StairPhase
 import com.spooferpro.model.TransitItinerary
 import com.spooferpro.model.TransitLeg
 import com.spooferpro.model.TransitLegMode
 import com.spooferpro.model.TransitPlaybackState
+import com.spooferpro.model.TransitTimingMode
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
+import kotlin.math.sin
 
 data class TransitTickResult(
     val position: LatLng,
@@ -36,12 +40,32 @@ class TransitSimulationUseCase
         private var distanceTraveled = 0.0
         private var speedMultiplier = 1f
 
+        private var timingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE
+        private var simClockEpochSec: Double = 0.0
+        private var adaptedShiftSec: Long = 0L
+        private var waitingForDepartureEpoch: Long? = null
+        private var pendingLiveDelaySec: Long = 0L
+        private val adaptedDepartureByLeg = mutableMapOf<Int, Long>()
+        private val adaptedDelayMinByLeg = mutableMapOf<Int, Int>()
+
+        private var baseAltitudeMeters: Double = DEFAULT_ALTITUDE_M
+        private var currentVerticalOffsetMeters: Double = 0.0
+        private var stairPhase: StairPhase = StairPhase.NONE
+        private var stairRemainingMs: Long = 0L
+        private var stairTotalMs: Long = 0L
+        private var stairStartOffsetMeters: Double = 0.0
+        private var stairTargetOffsetMeters: Double = 0.0
+        private var stepPhaseRad: Double = 0.0
+
         val totalDistance: Double get() = totalRouteDistance
         val remainingDistance: Double get() = (totalRouteDistance - distanceTraveled).coerceAtLeast(0.0)
 
         fun initialize(
             selectedItinerary: TransitItinerary,
             multiplier: Float = 1f,
+            mode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+            currentEpochSec: Long = System.currentTimeMillis() / 1000L,
+            defaultAltitudeMeters: Double = DEFAULT_ALTITUDE_M,
         ) {
             itinerary = selectedItinerary
             legs = selectedItinerary.legs.filter { it.polyline.size >= 2 }
@@ -76,10 +100,103 @@ class TransitSimulationUseCase
             lastBearing = 0f
             distanceTraveled = 0.0
             speedMultiplier = multiplier.coerceIn(1f, 20f)
+            timingMode = mode
+            simClockEpochSec = currentEpochSec.toDouble()
+            waitingForDepartureEpoch = null
+            pendingLiveDelaySec = 0L
+            adaptedDepartureByLeg.clear()
+            adaptedDelayMinByLeg.clear()
+
+            baseAltitudeMeters =
+                legs.firstOrNull()?.elevations?.firstOrNull()
+                    ?: defaultAltitudeMeters
+            currentVerticalOffsetMeters = 0.0
+            stairPhase = StairPhase.NONE
+            stairRemainingMs = 0L
+            stairTotalMs = 0L
+            stairStartOffsetMeters = 0.0
+            stairTargetOffsetMeters = 0.0
+            stepPhaseRad = 0.0
+
+            val firstSched = legs.firstOrNull()?.let { rawDepartureEpoch(it) } ?: selectedItinerary.startEpochSec
+            adaptedShiftSec =
+                if (mode == TransitTimingMode.START_EARLY_ADAPT && firstSched > currentEpochSec) {
+                    firstSched - currentEpochSec
+                } else {
+                    0L
+                }
+
+            legs.firstOrNull()?.let { firstLeg ->
+                if (firstLeg.mode.isTransit) {
+                    prepareLegEntry(previousLeg = null, nextLegIndex = 0)
+                }
+            }
         }
 
         fun updateSpeedMultiplier(multiplier: Float) {
             speedMultiplier = multiplier.coerceIn(1f, 20f)
+        }
+
+        fun updateTimingMode(newMode: TransitTimingMode) {
+            if (timingMode == newMode) return
+            timingMode = newMode
+            val leg = legs.getOrNull(currentLegIdx) ?: return
+            if (newMode == TransitTimingMode.START_EARLY_ADAPT) {
+                val rawDep = adaptedDepartureByLeg[currentLegIdx] ?: rawDepartureEpoch(leg)
+                if (rawDep != null && rawDep > simClockEpochSec.toLong()) {
+                    adaptedShiftSec = rawDep - simClockEpochSec.toLong()
+                }
+                if (waitingForDepartureEpoch != null) {
+                    waitingForDepartureEpoch = null
+                    dwellRemainingMs = 4_000L
+                }
+            } else {
+                adaptedShiftSec = 0L
+                val rawDep = adaptedDepartureByLeg[currentLegIdx] ?: rawDepartureEpoch(leg)
+                if (leg.mode.isTransit && currentPointIdx == 0 && progressInSegment == 0.0 &&
+                    rawDep != null && rawDep > simClockEpochSec.toLong()
+                ) {
+                    waitingForDepartureEpoch = rawDep
+                }
+            }
+        }
+
+        fun applyScheduleUpdate(
+            legIndex: Int,
+            updatedDepartureEpochSec: Long,
+            delayMinutes: Int,
+        ) {
+            val leg = legs.getOrNull(legIndex) ?: return
+            val previousDep = adaptedDepartureByLeg[legIndex] ?: rawDepartureEpoch(leg) ?: updatedDepartureEpochSec
+            val delayDeltaSec = (updatedDepartureEpochSec - previousDep).coerceAtLeast(0L)
+            adaptedDepartureByLeg[legIndex] = updatedDepartureEpochSec
+            adaptedDelayMinByLeg[legIndex] = delayMinutes
+
+            if (legIndex == currentLegIdx) {
+                if (timingMode == TransitTimingMode.WAIT_FOR_SCHEDULE && waitingForDepartureEpoch != null) {
+                    waitingForDepartureEpoch = updatedDepartureEpochSec
+                } else if (timingMode == TransitTimingMode.START_EARLY_ADAPT &&
+                    delayDeltaSec > 0L &&
+                    currentPointIdx == 0 &&
+                    progressInSegment < 1.0
+                ) {
+                    // Adapt current wait/hold when a live delay increases while in Start Early mode
+                    pendingLiveDelaySec += delayDeltaSec.coerceAtMost(600L)
+                }
+            }
+        }
+
+        fun currentWaitPollingTarget(): WaitPollingTarget? {
+            val leg = legs.getOrNull(currentLegIdx) ?: return null
+            if (!leg.mode.isTransit) return null
+            if (waitingForDepartureEpoch == null && pendingLiveDelaySec <= 0L) return null
+            val stopLookup = leg.boardingStop?.stopId ?: leg.boardingStop?.code
+            return WaitPollingTarget(
+                legIndex = currentLegIdx,
+                tripId = leg.tripId,
+                stopIdOrCode = stopLookup,
+                lineShortName = leg.lineShortName,
+            )
         }
 
         fun reverseAndRestart() {
@@ -88,6 +205,7 @@ class TransitSimulationUseCase
                 legs.reversed().map { leg ->
                     leg.copy(
                         polyline = leg.polyline.reversed(),
+                        elevations = leg.elevations.reversed(),
                         boardingStop = leg.alightingStop,
                         alightingStop = leg.boardingStop,
                     )
@@ -97,16 +215,25 @@ class TransitSimulationUseCase
             currentPointIdx = 0
             progressInSegment = 0.0
             dwellRemainingMs = 0L
+            waitingForDepartureEpoch = null
+            pendingLiveDelaySec = 0L
+            stairPhase = StairPhase.NONE
+            stairRemainingMs = 0L
+            currentVerticalOffsetMeters = 0.0
             visitedIntermediateStops.clear()
         }
 
         fun tick(deltaMs: Long): TransitTickResult? {
             if (legs.isEmpty() || currentLegIdx >= legs.size) return null
 
+            val simDeltaMs = (deltaMs * speedMultiplier).toLong().coerceAtLeast(deltaMs)
+            simClockEpochSec += (simDeltaMs / 1000.0)
+            stepPhaseRad += (simDeltaMs / 1000.0) * 5.6
+
             val leg = legs[currentLegIdx]
             val pts = leg.polyline
             if (pts.size < 2) {
-                advanceToNextLeg()
+                advanceToNextLeg(leg)
                 return tick(deltaMs)
             }
 
@@ -118,10 +245,100 @@ class TransitSimulationUseCase
                 } else {
                     pts.last()
                 }
+            val groundAlt = sampleElevation(leg, currentPointIdx, 0.0)
 
-            // Realistic dwell pause at boarding/transfer stops
+            // 1. Station/terminal stair or escalator climb/descent phase
+            if (stairRemainingMs > 0L) {
+                stairRemainingMs = (stairRemainingMs - simDeltaMs).coerceAtLeast(0L)
+                val progress =
+                    if (stairTotalMs > 0L) {
+                        ((stairTotalMs - stairRemainingMs).toDouble() / stairTotalMs).coerceIn(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                val stepOscillation = if (stairRemainingMs > 0L) sin(stepPhaseRad) * 0.08 else 0.0
+                currentVerticalOffsetMeters =
+                    stairStartOffsetMeters + (stairTargetOffsetMeters - stairStartOffsetMeters) * progress + stepOscillation
+                val stairPos = computeStairCreepPosition(currentPos, pts, progress)
+                val altNow = groundAlt + currentVerticalOffsetMeters
+                val activeStairPhase = stairPhase
+                if (stairRemainingMs == 0L) {
+                    currentVerticalOffsetMeters = stairTargetOffsetMeters
+                    stairPhase = StairPhase.NONE
+                }
+                return TransitTickResult(
+                    position = stairPos,
+                    bearing = lastBearing,
+                    speedMps = (0.55f * speedMultiplier),
+                    totalDistanceTraveled = distanceTraveled,
+                    remainingDistance = remainingDistance,
+                    arrived = false,
+                    playbackState =
+                        buildState(
+                            leg = leg,
+                            isDwelling = false,
+                            stairPhaseOverride = activeStairPhase,
+                            altitudeMeters = altNow,
+                        ),
+                )
+            }
+
+            // 2. Waiting at stop / terminal until scheduled departure (or live delay hold)
+            val activeWaitTarget = waitingForDepartureEpoch
+            if (activeWaitTarget != null) {
+                val remWaitSec = activeWaitTarget - simClockEpochSec.toLong()
+                if (remWaitSec > 0L) {
+                    val altNow = groundAlt + currentVerticalOffsetMeters
+                    return TransitTickResult(
+                        position = currentPos,
+                        bearing = lastBearing,
+                        speedMps = 0f,
+                        totalDistanceTraveled = distanceTraveled,
+                        remainingDistance = remainingDistance,
+                        arrived = false,
+                        playbackState =
+                            buildState(
+                                leg = leg,
+                                isDwelling = true,
+                                waitRemainingSec = remWaitSec,
+                                scheduledDepEpoch = activeWaitTarget,
+                                altitudeMeters = altNow,
+                            ),
+                    )
+                } else {
+                    waitingForDepartureEpoch = null
+                    dwellRemainingMs = maxOf(dwellRemainingMs, 6_000L)
+                }
+            }
+
+            if (pendingLiveDelaySec > 0L) {
+                val delayMs = pendingLiveDelaySec * 1000L
+                val remaining = (delayMs - simDeltaMs).coerceAtLeast(0L)
+                pendingLiveDelaySec = remaining / 1000L
+                val altNow = groundAlt + currentVerticalOffsetMeters
+                if (pendingLiveDelaySec > 0L) {
+                    return TransitTickResult(
+                        position = currentPos,
+                        bearing = lastBearing,
+                        speedMps = 0f,
+                        totalDistanceTraveled = distanceTraveled,
+                        remainingDistance = remainingDistance,
+                        arrived = false,
+                        playbackState =
+                            buildState(
+                                leg = leg,
+                                isDwelling = true,
+                                waitRemainingSec = pendingLiveDelaySec,
+                                scheduledDepEpoch = simClockEpochSec.toLong() + pendingLiveDelaySec,
+                                altitudeMeters = altNow,
+                            ),
+                    )
+                }
+            }
+
+            // 3. Boarding / station stop dwell pause
             if (dwellRemainingMs > 0L) {
-                dwellRemainingMs = (dwellRemainingMs - (deltaMs * speedMultiplier).toLong()).coerceAtLeast(0L)
+                dwellRemainingMs = (dwellRemainingMs - simDeltaMs).coerceAtLeast(0L)
                 return TransitTickResult(
                     position = currentPos,
                     bearing = lastBearing,
@@ -129,18 +346,24 @@ class TransitSimulationUseCase
                     totalDistanceTraveled = distanceTraveled,
                     remainingDistance = remainingDistance,
                     arrived = false,
-                    playbackState = buildState(leg, isDwelling = true),
+                    playbackState =
+                        buildState(
+                            leg = leg,
+                            isDwelling = true,
+                            altitudeMeters = groundAlt + currentVerticalOffsetMeters,
+                        ),
                 )
             }
 
-            // Compute realistic speed from real-time leg duration & distance
+            // 4. Advance along active walk/transit polyline
             val legDist = legDistances.getOrElse(currentLegIdx) { 0.0 }
-            val legDurSec = leg.durationSeconds.coerceAtLeast(15)
+            val legDurSec = computeEffectiveDurationSeconds(leg)
+            val (slopeScale, walkSlopePhase) = walkSlopeInfo(leg, currentPointIdx)
             val baseSpeedMps =
                 if (leg.mode == TransitLegMode.WALK) {
-                    (legDist / legDurSec).coerceIn(1.1, 1.8)
+                    (legDist / legDurSec).coerceIn(1.1, 1.8) * slopeScale
                 } else {
-                    (legDist / legDurSec).coerceIn(4.0, 32.0)
+                    (legDist / legDurSec).coerceIn(4.0, 35.0)
                 }
 
             val effectiveSpeedMps = (baseSpeedMps * speedMultiplier).toFloat()
@@ -162,13 +385,28 @@ class TransitSimulationUseCase
                     val frac = (progressInSegment / segLen).coerceIn(0.0, 1.0)
                     val pos = interpolate(segStart, segEnd, frac)
                     lastBearing = normalizeBearing(SpeedSimulationUseCase.calculateBearing(segStart, segEnd))
+                    val segAlt = sampleElevation(leg, currentPointIdx, frac) + currentVerticalOffsetMeters
+                    val bob =
+                        when {
+                            walkSlopePhase != StairPhase.NONE -> sin(stepPhaseRad) * 0.07
+                            leg.mode == TransitLegMode.WALK -> sin(stepPhaseRad) * 0.025
+                            else -> 0.0
+                        }
                     if (leg.mode.isTransit && leg.intermediateStops.isNotEmpty()) {
                         leg.intermediateStops.forEachIndexed { stopIdx, stop ->
                             if (!visitedIntermediateStops.contains(stopIdx) &&
                                 SpeedSimulationUseCase.distanceBetween(pos, stop.location) <= 45.0
                             ) {
                                 visitedIntermediateStops.add(stopIdx)
-                                dwellRemainingMs = 4_000L
+                                val stopDwellSec =
+                                    if (stop.arrivalEpochSec != null && stop.departureEpochSec != null &&
+                                        stop.departureEpochSec > stop.arrivalEpochSec
+                                    ) {
+                                        (stop.departureEpochSec - stop.arrivalEpochSec).coerceIn(4L, 90L)
+                                    } else {
+                                        if (leg.mode == TransitLegMode.RAIL || leg.mode == TransitLegMode.SUBWAY) 8L else 4L
+                                    }
+                                dwellRemainingMs = stopDwellSec * 1000L
                                 return TransitTickResult(
                                     position = stop.location,
                                     bearing = lastBearing,
@@ -176,7 +414,13 @@ class TransitSimulationUseCase
                                     totalDistanceTraveled = distanceTraveled,
                                     remainingDistance = remainingDistance,
                                     arrived = false,
-                                    playbackState = buildState(leg, isDwelling = true, currentStopOverride = stop.name),
+                                    playbackState =
+                                        buildState(
+                                            leg = leg,
+                                            isDwelling = true,
+                                            currentStopOverride = stop.name,
+                                            altitudeMeters = segAlt,
+                                        ),
                                 )
                             }
                         }
@@ -188,7 +432,13 @@ class TransitSimulationUseCase
                         totalDistanceTraveled = distanceTraveled,
                         remainingDistance = remainingDistance,
                         arrived = false,
-                        playbackState = buildState(leg, isDwelling = false),
+                        playbackState =
+                            buildState(
+                                leg = leg,
+                                isDwelling = false,
+                                stairPhaseOverride = walkSlopePhase,
+                                altitudeMeters = segAlt + bob,
+                            ),
                     )
                 } else {
                     remainingMeters -= remInSeg
@@ -202,12 +452,8 @@ class TransitSimulationUseCase
             val endPos = pts.last()
             val hasNextLeg = currentLegIdx < legs.lastIndex
             if (hasNextLeg) {
-                advanceToNextLeg()
+                advanceToNextLeg(leg)
                 val nextLeg = legs[currentLegIdx]
-                // Dwell 8s simulated when boarding a transit vehicle
-                if (nextLeg.mode.isTransit) {
-                    dwellRemainingMs = 8_000L
-                }
                 return TransitTickResult(
                     position = endPos,
                     bearing = lastBearing,
@@ -215,8 +461,39 @@ class TransitSimulationUseCase
                     totalDistanceTraveled = distanceTraveled,
                     remainingDistance = remainingDistance,
                     arrived = false,
-                    playbackState = buildState(nextLeg, isDwelling = dwellRemainingMs > 0),
+                    playbackState =
+                        buildState(
+                            leg = nextLeg,
+                            isDwelling = dwellRemainingMs > 0L || waitingForDepartureEpoch != null,
+                            waitRemainingSec =
+                                waitingForDepartureEpoch?.let { (it - simClockEpochSec.toLong()).coerceAtLeast(0L) } ?: 0L,
+                            scheduledDepEpoch = waitingForDepartureEpoch,
+                            stairPhaseOverride = stairPhase,
+                            altitudeMeters = sampleElevation(leg, pts.lastIndex, 0.0) + currentVerticalOffsetMeters,
+                        ),
                 )
+            }
+
+            // Final arrival: climb/descend out if still below/above street level
+            if (abs(currentVerticalOffsetMeters) >= 1.0 && stairRemainingMs == 0L) {
+                triggerStairTransition(targetOffset = 0.0)
+                if (stairRemainingMs > 0L) {
+                    return TransitTickResult(
+                        position = endPos,
+                        bearing = lastBearing,
+                        speedMps = 0.5f,
+                        totalDistanceTraveled = totalRouteDistance,
+                        remainingDistance = 0.0,
+                        arrived = false,
+                        playbackState =
+                            buildState(
+                                leg = leg,
+                                isDwelling = false,
+                                stairPhaseOverride = stairPhase,
+                                altitudeMeters = sampleElevation(leg, pts.lastIndex, 0.0) + currentVerticalOffsetMeters,
+                            ),
+                    )
+                }
             }
 
             return TransitTickResult(
@@ -226,21 +503,154 @@ class TransitSimulationUseCase
                 totalDistanceTraveled = totalRouteDistance,
                 remainingDistance = 0.0,
                 arrived = true,
-                playbackState = buildState(leg, isDwelling = false),
+                playbackState =
+                    buildState(
+                        leg = leg,
+                        isDwelling = false,
+                        altitudeMeters = sampleElevation(leg, pts.lastIndex, 0.0),
+                    ),
             )
         }
 
-        private fun advanceToNextLeg() {
+        private fun advanceToNextLeg(previousLeg: TransitLeg) {
             currentLegIdx++
             currentPointIdx = 0
             progressInSegment = 0.0
             visitedIntermediateStops.clear()
+            if (currentLegIdx < legs.size) {
+                prepareLegEntry(previousLeg = previousLeg, nextLegIndex = currentLegIdx)
+            }
+        }
+
+        private fun prepareLegEntry(
+            previousLeg: TransitLeg?,
+            nextLegIndex: Int,
+        ) {
+            val nextLeg = legs[nextLegIndex]
+            val targetOffset = stationPlatformOffsetMeters(nextLeg)
+            triggerStairTransition(targetOffset)
+
+            if (nextLeg.mode.isTransit) {
+                val rawDep = adaptedDepartureByLeg[nextLegIndex] ?: rawDepartureEpoch(nextLeg)
+                if (timingMode == TransitTimingMode.WAIT_FOR_SCHEDULE &&
+                    rawDep != null &&
+                    rawDep > simClockEpochSec.toLong()
+                ) {
+                    waitingForDepartureEpoch = rawDep
+                    dwellRemainingMs = 6_000L
+                } else {
+                    if (timingMode == TransitTimingMode.START_EARLY_ADAPT && rawDep != null) {
+                        // Re-anchor following schedule legs smoothly to the moment the user reached this stop
+                        adaptedShiftSec = (rawDep - simClockEpochSec.toLong()).coerceAtLeast(0L)
+                    }
+                    waitingForDepartureEpoch = null
+                    dwellRemainingMs = 8_000L
+                }
+            } else {
+                waitingForDepartureEpoch = null
+                dwellRemainingMs = 0L
+            }
+        }
+
+        private fun triggerStairTransition(targetOffset: Double) {
+            val delta = targetOffset - currentVerticalOffsetMeters
+            if (abs(delta) < 1.0) {
+                currentVerticalOffsetMeters = targetOffset
+                stairPhase = StairPhase.NONE
+                stairRemainingMs = 0L
+                return
+            }
+            stairStartOffsetMeters = currentVerticalOffsetMeters
+            stairTargetOffsetMeters = targetOffset
+            stairTotalMs = ((abs(delta) / 0.6) * 1000.0).toLong().coerceIn(5_000L, 16_000L)
+            stairRemainingMs = stairTotalMs
+            stairPhase = if (delta > 0) StairPhase.ASCENDING else StairPhase.DESCENDING
+        }
+
+        private fun stationPlatformOffsetMeters(leg: TransitLeg): Double {
+            if (leg.mode == TransitLegMode.WALK) return 0.0
+            val boardName = leg.boardingStop?.name.orEmpty().lowercase()
+            return when (leg.mode) {
+                TransitLegMode.SUBWAY -> -8.0
+                TransitLegMode.RAIL -> 4.8
+                TransitLegMode.FERRY -> -3.0
+                TransitLegMode.TRAM ->
+                    if ("station" in boardName || "platform" in boardName || "terminal" in boardName) 2.8 else 0.0
+                TransitLegMode.BUS ->
+                    if ("terminal" in boardName || "station" in boardName || "bay" in boardName || "hub" in boardName) 3.5 else 0.0
+                TransitLegMode.WALK -> 0.0
+            }
+        }
+
+        private fun computeStairCreepPosition(
+            anchor: LatLng,
+            pts: List<LatLng>,
+            progress: Double,
+        ): LatLng {
+            if (pts.size < 2) return anchor
+            val next = pts[1]
+            val segLen = SpeedSimulationUseCase.distanceBetween(anchor, next)
+            if (segLen < 1.0) return anchor
+            val maxCreepFrac = (5.0 / segLen).coerceIn(0.0, 0.25)
+            return interpolate(anchor, next, maxCreepFrac * progress)
+        }
+
+        private fun rawDepartureEpoch(leg: TransitLeg): Long? {
+            val dep = leg.boardingStop?.departureEpochSec ?: leg.startEpochSec
+            return dep.takeIf { it > 0L }
+        }
+
+        private fun computeEffectiveDurationSeconds(leg: TransitLeg): Int {
+            val rawDep = rawDepartureEpoch(leg)
+            val rawArr = leg.alightingStop?.arrivalEpochSec ?: leg.endEpochSec.takeIf { it > 0L }
+            if (rawDep != null && rawArr != null && rawArr > rawDep) {
+                return (rawArr - rawDep).toInt().coerceAtLeast(15)
+            }
+            return leg.durationSeconds.coerceAtLeast(15)
+        }
+
+        private fun walkSlopeInfo(
+            leg: TransitLeg,
+            pointIndex: Int,
+        ): Pair<Double, StairPhase> {
+            if (leg.mode != TransitLegMode.WALK ||
+                leg.elevations.size != leg.polyline.size ||
+                pointIndex >= leg.polyline.lastIndex
+            ) {
+                return 1.0 to StairPhase.NONE
+            }
+            val segLen = SpeedSimulationUseCase.distanceBetween(leg.polyline[pointIndex], leg.polyline[pointIndex + 1])
+            if (segLen < 2.0) return 1.0 to StairPhase.NONE
+            val elevDelta = leg.elevations[pointIndex + 1] - leg.elevations[pointIndex]
+            val grade = elevDelta / segLen
+            return when {
+                grade >= 0.08 && elevDelta >= 1.0 -> 0.78 to StairPhase.ASCENDING
+                grade <= -0.08 && elevDelta <= -1.0 -> 0.85 to StairPhase.DESCENDING
+                else -> 1.0 to StairPhase.NONE
+            }
+        }
+
+        private fun sampleElevation(
+            leg: TransitLeg,
+            pointIndex: Int,
+            fraction: Double,
+        ): Double {
+            if (leg.elevations.size != leg.polyline.size || leg.elevations.isEmpty()) {
+                return baseAltitudeMeters
+            }
+            val idx = pointIndex.coerceIn(0, leg.elevations.lastIndex)
+            val nextIdx = (idx + 1).coerceAtMost(leg.elevations.lastIndex)
+            return leg.elevations[idx] + (leg.elevations[nextIdx] - leg.elevations[idx]) * fraction
         }
 
         private fun buildState(
             leg: TransitLeg,
             isDwelling: Boolean,
             currentStopOverride: String? = null,
+            waitRemainingSec: Long = 0L,
+            scheduledDepEpoch: Long? = null,
+            stairPhaseOverride: StairPhase = StairPhase.NONE,
+            altitudeMeters: Double = baseAltitudeMeters,
         ): TransitPlaybackState {
             val routeSummary =
                 itinerary?.legs
@@ -259,10 +669,22 @@ class TransitSimulationUseCase
 
             val nextStop =
                 currentStopOverride
-                    ?: upcomingIntermediate
-                    ?: leg.alightingStop?.name
-                    ?: leg.headsign
-                    ?: if (leg.mode == TransitLegMode.WALK) "Next stop / Destination" else null
+                    ?: if (waitRemainingSec > 0L) {
+                        leg.boardingStop?.name
+                    } else {
+                        null
+                            ?: upcomingIntermediate
+                            ?: leg.alightingStop?.name
+                            ?: leg.headsign
+                            ?: if (leg.mode == TransitLegMode.WALK) "Next stop / Destination" else null
+                    }
+
+            val effectiveDepForUi =
+                scheduledDepEpoch
+                    ?: adaptedDepartureByLeg[currentLegIdx]
+                    ?: rawDepartureEpoch(leg)?.let { raw ->
+                        if (timingMode == TransitTimingMode.START_EARLY_ADAPT) raw - adaptedShiftSec else raw
+                    }
 
             return TransitPlaybackState(
                 routeSummary = routeSummary,
@@ -276,6 +698,14 @@ class TransitSimulationUseCase
                 isDwellingAtStop = isDwelling,
                 isRealTime = itinerary?.isRealTime == true || leg.isRealTime,
                 speedMultiplier = speedMultiplier,
+                timingMode = timingMode,
+                isWaitingForDeparture = waitRemainingSec > 0L,
+                scheduledDepartureEpochSec = effectiveDepForUi,
+                waitRemainingSeconds = waitRemainingSec,
+                delayMinutes = adaptedDelayMinByLeg[currentLegIdx] ?: leg.delayMinutes,
+                stairPhase = stairPhaseOverride,
+                currentAltitudeMeters = altitudeMeters,
+                verticalOffsetMeters = currentVerticalOffsetMeters,
             )
         }
 
@@ -303,4 +733,15 @@ class TransitSimulationUseCase
             val mod = bearing % 360f
             return if (mod < 0f) mod + 360f else mod
         }
+
+        companion object {
+            private const val DEFAULT_ALTITUDE_M = 350.0
+        }
     }
+
+data class WaitPollingTarget(
+    val legIndex: Int,
+    val tripId: String?,
+    val stopIdOrCode: String?,
+    val lineShortName: String?,
+)

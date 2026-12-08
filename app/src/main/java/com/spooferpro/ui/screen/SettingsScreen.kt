@@ -324,7 +324,7 @@ fun SettingsScreen(
             CategoryHeader("About")
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(
-                    "SpooferPro v1.4.1",
+                    "SpooferPro v1.4.2",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(8.dp))

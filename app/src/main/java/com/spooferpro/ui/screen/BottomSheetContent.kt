@@ -81,9 +81,11 @@ import com.spooferpro.data.RouteInfo
 import com.spooferpro.model.LiveTransitVehicle
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.StairPhase
 import com.spooferpro.model.TransitItinerary
 import com.spooferpro.model.TransitLegMode
 import com.spooferpro.model.TransitPlaybackState
+import com.spooferpro.model.TransitTimingMode
 import com.spooferpro.model.TransportMode
 import com.spooferpro.ui.component.LocationInputField
 import com.spooferpro.ui.component.SpeedSlider
@@ -130,6 +132,8 @@ fun BottomSheetContent(
     transitError: String? = null,
     transitMultiplier: Float = 1f,
     onTransitMultiplierChange: (Float) -> Unit = {},
+    transitTimingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+    onTransitTimingModeChange: (TransitTimingMode) -> Unit = {},
     transitPlaybackState: TransitPlaybackState? = null,
     loopRoute: Boolean = false,
     onLoopRouteChange: (Boolean) -> Unit = {},
@@ -276,6 +280,8 @@ fun BottomSheetContent(
                         error = transitError,
                         speedMultiplier = transitMultiplier,
                         onSpeedMultiplierChange = onTransitMultiplierChange,
+                        timingMode = transitTimingMode,
+                        onTimingModeChange = onTransitTimingModeChange,
                         loopRoute = loopRoute,
                         onLoopRouteChange = onLoopRouteChange,
                         playbackState = transitPlaybackState,
@@ -802,6 +808,8 @@ private fun TransitModePanel(
     error: String?,
     speedMultiplier: Float,
     onSpeedMultiplierChange: (Float) -> Unit,
+    timingMode: TransitTimingMode,
+    onTimingModeChange: (TransitTimingMode) -> Unit,
     loopRoute: Boolean,
     onLoopRouteChange: (Boolean) -> Unit,
     playbackState: TransitPlaybackState?,
@@ -945,13 +953,19 @@ private fun TransitModePanel(
             ) {
                 Column(Modifier.padding(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            text =
-                                if (playbackState.currentLegMode == TransitLegMode.WALK) {
+                        val headline =
+                            when {
+                                playbackState.stairPhase != StairPhase.NONE ->
+                                    "${playbackState.stairPhase.label} (${String.format("%+.1fm", playbackState.verticalOffsetMeters)})"
+                                playbackState.isWaitingForDeparture ->
+                                    "Waiting for ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
+                                playbackState.currentLegMode == TransitLegMode.WALK ->
                                     "Walking to next stop"
-                                } else {
+                                else ->
                                     "Riding ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
-                                },
+                            }
+                        Text(
+                            text = headline,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -962,18 +976,41 @@ private fun TransitModePanel(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-                    playbackState.nextStopName?.let { next ->
+                    if (playbackState.isWaitingForDeparture) {
                         Spacer(Modifier.height(4.dp))
+                        val rem = playbackState.waitRemainingSeconds
+                        val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
+                        val depStr = playbackState.scheduledDepartureEpochSec?.let { formatEpochTime(it) }
+                        val delayTag =
+                            playbackState.delayMinutes?.let { d ->
+                                if (d > 0) " (+${d}m late)" else ""
+                            }.orEmpty()
+                        val stopName = playbackState.nextStopName ?: "Stop / Terminal"
                         Text(
-                            text = if (playbackState.isDwellingAtStop) "Boarding / Dwelling: $next" else "Next: $next",
+                            text =
+                                if (depStr != null) {
+                                    "Holding at $stopName • departs $depStr (in $waitText)$delayTag"
+                                } else {
+                                    "Holding at $stopName • departs in $waitText$delayTag"
+                                },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                    } else {
+                        playbackState.nextStopName?.let { next ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (playbackState.isDwellingAtStop) "Boarding / Dwelling: $next" else "Next: $next",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                     remainingDistance?.let { rem ->
                         Spacer(Modifier.height(4.dp))
+                        val altTag = String.format("%.0fm alt", playbackState.currentAltitudeMeters)
                         Text(
-                            text = "${formatDistance(rem)} remaining • ${playbackState.speedMultiplier.toInt()}x speed",
+                            text = "${formatDistance(rem)} left • ${playbackState.speedMultiplier.toInt()}x • $altTag",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                         )
@@ -982,6 +1019,34 @@ private fun TransitModePanel(
             }
             Spacer(Modifier.height(10.dp))
         }
+
+        Text(
+            "Schedule Behavior",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TransitTimingMode.entries.forEach { option ->
+                FilterChip(
+                    selected = timingMode == option,
+                    onClick = { onTimingModeChange(option) },
+                    label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+        Text(
+            text = timingMode.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
 
         Text(
             "Playback Speed",

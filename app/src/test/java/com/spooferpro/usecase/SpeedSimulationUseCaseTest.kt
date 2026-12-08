@@ -3,6 +3,7 @@ package com.spooferpro.usecase
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.DirectionsRepository
 import com.spooferpro.data.RouteInfo
+import com.spooferpro.model.StairPhase
 import com.spooferpro.model.TransportMode
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -75,5 +76,36 @@ class SpeedSimulationUseCaseTest {
 
             assertTrue("Expected brief crosswalk pause at 90 degree intersection", sawIntersectionPause)
             assertTrue("Expected route to resume and finish cleanly", arrived)
+        }
+
+    @Test
+    fun `walk route detects ascending and descending elevation slopes`() =
+        runTest {
+            val repo = mockk<DirectionsRepository>()
+            val a = LatLng(51.1000, -114.2000)
+            val b = LatLng(51.1003, -114.2000)
+            val c = LatLng(51.1006, -114.2000)
+            coEvery { repo.getRoute(a, c, TransportMode.WALK) } returns
+                RouteInfo(
+                    polyline = listOf(a, b, c),
+                    durationSeconds = 60,
+                    distanceMeters = 67,
+                    elevations = listOf(100.0, 108.0, 100.0),
+                )
+
+            val useCase = SpeedSimulationUseCase(repo)
+            useCase.initialize(a, c, TransportMode.WALK)
+
+            var sawUp = false
+            var sawDown = false
+            for (i in 0 until 40) {
+                val res = useCase.tick(4f, 500L) ?: break
+                if (res.stairPhase == StairPhase.ASCENDING) sawUp = true
+                if (res.stairPhase == StairPhase.DESCENDING) sawDown = true
+                if (res.arrived) break
+            }
+
+            assertTrue("Expected climbing slope/stair detection on uphill leg", sawUp)
+            assertTrue("Expected descending slope/stair detection on downhill leg", sawDown)
         }
 }

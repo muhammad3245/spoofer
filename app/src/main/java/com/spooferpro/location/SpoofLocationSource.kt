@@ -51,6 +51,7 @@ class SpoofLocationSource
             longitude: Double,
             bearing: Float = 0f,
             speed: Float = 0f,
+            altitude: Double = 350.0,
         ) {
             val location =
                 Location("spoof").apply {
@@ -58,6 +59,7 @@ class SpoofLocationSource
                     this.longitude = longitude
                     this.bearing = MockLocationProvider.normalizeBearing(bearing)
                     this.speed = speed
+                    this.altitude = altitude
                     this.accuracy = 2.0f
                     this.time = System.currentTimeMillis()
                 }

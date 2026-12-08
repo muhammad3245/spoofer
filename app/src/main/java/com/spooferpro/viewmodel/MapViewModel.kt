@@ -10,6 +10,7 @@ import com.spooferpro.location.RealLocationProvider
 import com.spooferpro.location.SpoofLocationSource
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.TransitTimingMode
 import com.spooferpro.model.TransportMode
 import com.spooferpro.service.MockLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -82,6 +83,9 @@ class MapViewModel
 
         private val _transitSpeedMultiplier = MutableStateFlow(1f)
         val transitSpeedMultiplier: StateFlow<Float> = _transitSpeedMultiplier.asStateFlow()
+
+        private val _transitTimingMode = MutableStateFlow(TransitTimingMode.WAIT_FOR_SCHEDULE)
+        val transitTimingMode: StateFlow<TransitTimingMode> = _transitTimingMode.asStateFlow()
 
         private val _loopRoute = MutableStateFlow(false)
         val loopRoute: StateFlow<Boolean> = _loopRoute.asStateFlow()
@@ -200,6 +204,10 @@ class MapViewModel
 
         fun setTransitSpeedMultiplier(multiplier: Float) {
             _transitSpeedMultiplier.value = multiplier
+        }
+
+        fun setTransitTimingMode(mode: TransitTimingMode) {
+            _transitTimingMode.value = mode
         }
 
         fun setLoopRoute(enabled: Boolean) {

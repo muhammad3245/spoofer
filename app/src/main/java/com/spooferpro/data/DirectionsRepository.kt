@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -25,6 +26,7 @@ class DirectionsRepository
         private val okHttpClient: OkHttpClient,
         private val gson: Gson,
         private val prefsDataStore: PreferencesDataStore,
+        private val elevationRepository: ElevationRepository,
     ) {
         private val cache =
             object : LinkedHashMap<String, RouteInfo>(30, 0.75f, true) {
@@ -96,7 +98,12 @@ class DirectionsRepository
                 var lastError: Exception? = null
                 for (url in urls) {
                     try {
-                        val route = fetchOsrmRoute(url, transportMode, effectiveSignedOffset)
+                        val rawRoute = fetchOsrmRoute(url, transportMode, effectiveSignedOffset)
+                        val elev =
+                            withTimeoutOrNull(1500L) {
+                                elevationRepository.getPolylineElevations(rawRoute.polyline)
+                            }.orEmpty()
+                        val route = rawRoute.copy(elevations = elev)
                         synchronized(cache) { cache[cacheKey] = route }
                         return@withContext route
                     } catch (e: Exception) {
@@ -107,11 +114,17 @@ class DirectionsRepository
                 // Fallback to straight-line interpolated route if all routers fail
                 if (straightDist >= 10.0) {
                     val speedMps = (transportMode.defaultSpeedKmh / 3.6).coerceAtLeast(1.0)
+                    val fallbackPoly = interpolateLine(origin, destination, steps = 20)
+                    val elev =
+                        withTimeoutOrNull(1200L) {
+                            elevationRepository.getPolylineElevations(fallbackPoly)
+                        }.orEmpty()
                     val fallback =
                         RouteInfo(
-                            polyline = interpolateLine(origin, destination, steps = 20),
+                            polyline = fallbackPoly,
                             durationSeconds = (straightDist / speedMps).toInt().coerceAtLeast(1),
                             distanceMeters = straightDist.toInt(),
+                            elevations = elev,
                         )
                     return@withContext fallback
                 }
@@ -216,4 +229,5 @@ data class RouteInfo(
     val polyline: List<LatLng>,
     val durationSeconds: Int,
     val distanceMeters: Int,
+    val elevations: List<Double> = emptyList(),
 )
