@@ -1,5 +1,10 @@
 package com.spooferpro.ui.screen
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.spooferpro.model.TransportMode
@@ -59,6 +65,9 @@ fun SettingsScreen(
     val sidewalkOffset by viewModel.sidewalkOffsetMeters.collectAsState()
     val stopAndGoEnabled by viewModel.stopAndGoEnabled.collectAsState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    val isBatteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
 
     Scaffold(
         topBar = {
@@ -98,6 +107,38 @@ fun SettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             CategoryHeader("GPS Settings")
+            ListItem(
+                headlineContent = { Text("Long Hold Battery Exemption") },
+                supportingContent = {
+                    Text(
+                        if (isBatteryUnrestricted) {
+                            "Unrestricted — safe for 3+ hour screen-off spoofing"
+                        } else {
+                            "Tap to disable battery optimization for 3+ hour holds"
+                        },
+                    )
+                },
+                trailingContent = {
+                    if (!isBatteryUnrestricted) {
+                        androidx.compose.material3.TextButton(onClick = {
+                            val intent =
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                            context.startActivity(intent)
+                        }) {
+                            Text("Allow")
+                        }
+                    } else {
+                        Text(
+                            "Active",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
             ListItem(
                 headlineContent = { Text("Update Interval") },
                 supportingContent = { Text("How often mock location is pushed") },
@@ -283,7 +324,7 @@ fun SettingsScreen(
             CategoryHeader("About")
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(
-                    "SpooferPro v1.4",
+                    "SpooferPro v1.4.1",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(8.dp))

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.MainActivity
@@ -90,6 +91,7 @@ class MockLocationService : Service() {
     private var routineDwellRemainingMs: Long = 0L
     private var routineTransitioning: Boolean = false
     private val trackPoints = mutableListOf<LatLng>()
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -373,12 +375,38 @@ class MockLocationService : Service() {
             return false
         }
         _serviceError.value = null
+        acquireWakeLock()
         spoofLocationSource.enterSpoofMode()
         if (staticLat != 0.0 || staticLng != 0.0) {
             mockLocationProvider.setMockLocation(staticLat, staticLng)
             spoofLocationSource.pushSpoofedLocation(staticLat, staticLng)
         }
         return true
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            val wl =
+                wakeLock
+                    ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SpooferPro:MockWakeLock").apply {
+                        setReferenceCounted(false)
+                    }
+            wakeLock = wl
+            if (!wl.isHeld) {
+                // Hold CPU awake across long multi-hour static holds (refreshed if restarted)
+                wl.acquire(8 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let {
+                if (it.isHeld) it.release()
+            }
+            wakeLock = null
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -752,6 +780,7 @@ class MockLocationService : Service() {
     private fun stopSpoofing(clearError: Boolean = true) {
         logHistoryEnd()
         cancelArrivalNotification()
+        releaseWakeLock()
         floatingJoystickWindow?.dismiss()
         floatingJoystickWindow = null
         initJob?.cancel()
@@ -783,6 +812,7 @@ class MockLocationService : Service() {
 
     override fun onDestroy() {
         logHistoryEnd()
+        releaseWakeLock()
         floatingJoystickWindow?.dismiss()
         floatingJoystickWindow = null
         initJob?.cancel()
