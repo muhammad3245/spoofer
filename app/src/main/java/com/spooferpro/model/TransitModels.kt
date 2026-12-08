@@ -1,0 +1,89 @@
+package com.spooferpro.model
+
+import com.google.android.gms.maps.model.LatLng
+
+enum class TransitLegMode(val label: String) {
+    WALK("Walk"),
+    BUS("Bus"),
+    TRAM("Light Rail"),
+    SUBWAY("Subway"),
+    RAIL("Train"),
+    FERRY("Ferry"),
+    ;
+
+    val isTransit: Boolean get() = this != WALK
+}
+
+data class TransitStop(
+    val name: String,
+    val code: String? = null,
+    val location: LatLng,
+    val arrivalEpochSec: Long? = null,
+    val departureEpochSec: Long? = null,
+    val isRealTime: Boolean = false,
+)
+
+data class TransitLeg(
+    val mode: TransitLegMode,
+    val lineShortName: String? = null,
+    val lineName: String? = null,
+    val headsign: String? = null,
+    val agencyName: String? = null,
+    val colorHex: String? = null,
+    val textColorHex: String? = null,
+    val durationSeconds: Int,
+    val distanceMeters: Int = 0,
+    val startEpochSec: Long = 0L,
+    val endEpochSec: Long = 0L,
+    val isRealTime: Boolean = false,
+    val delayMinutes: Int? = null,
+    val boardingStop: TransitStop? = null,
+    val alightingStop: TransitStop? = null,
+    val intermediateStops: List<TransitStop> = emptyList(),
+    val polyline: List<LatLng> = emptyList(),
+)
+
+data class TransitItinerary(
+    val id: String,
+    val source: String,
+    val durationSeconds: Int,
+    val distanceMeters: Int,
+    val transfers: Int,
+    val startEpochSec: Long,
+    val endEpochSec: Long,
+    val fareText: String? = null,
+    val frequencyText: String? = null,
+    val isRealTime: Boolean = false,
+    val legs: List<TransitLeg>,
+)
+
+data class TransitPlaybackState(
+    val routeSummary: String = "",
+    val source: String = "",
+    val currentLegIndex: Int = 0,
+    val totalLegs: Int = 0,
+    val currentLegMode: TransitLegMode = TransitLegMode.WALK,
+    val currentLine: String? = null,
+    val currentHeadsign: String? = null,
+    val nextStopName: String? = null,
+    val isDwellingAtStop: Boolean = false,
+    val isRealTime: Boolean = false,
+    val speedMultiplier: Float = 1f,
+)
+
+data class NearbyTransitStop(
+    val stopId: String,
+    val name: String,
+    val code: String? = null,
+    val location: LatLng,
+    val distanceMeters: Int = 0,
+    val modes: List<TransitLegMode> = emptyList(),
+)
+
+data class NearbyDeparture(
+    val routeShortName: String,
+    val headsign: String,
+    val departureEpochSec: Long,
+    val isRealTime: Boolean,
+    val delayMinutes: Int = 0,
+)

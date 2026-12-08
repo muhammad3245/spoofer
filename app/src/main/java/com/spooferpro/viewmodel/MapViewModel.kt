@@ -1,0 +1,287 @@
+package com.spooferpro.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.data.GeocodingRepository
+import com.spooferpro.data.PlaceSuggestion
+import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.location.RealLocationProvider
+import com.spooferpro.location.SpoofLocationSource
+import com.spooferpro.model.SpeedMode
+import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.TransportMode
+import com.spooferpro.service.MockLocationService
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+enum class MapPinTarget {
+    DESTINATION,
+    ORIGIN,
+}
+
+@HiltViewModel
+class MapViewModel
+    @Inject
+    constructor(
+        private val realLocationProvider: RealLocationProvider,
+        val spoofLocationSource: SpoofLocationSource,
+        private val geocodingRepo: GeocodingRepository,
+        private val prefsDataStore: PreferencesDataStore,
+    ) : ViewModel() {
+        private var originReverseJob: Job? = null
+        private var targetReverseJob: Job? = null
+
+        private val _targetLatLng = MutableStateFlow<LatLng?>(null)
+        val targetLatLng: StateFlow<LatLng?> = _targetLatLng.asStateFlow()
+
+        private val _originLatLng = MutableStateFlow<LatLng?>(null)
+        val originLatLng: StateFlow<LatLng?> = _originLatLng.asStateFlow()
+
+        private val _originAddress = MutableStateFlow("Current Location")
+        val originAddress: StateFlow<String> = _originAddress.asStateFlow()
+
+        private val _targetAddress = MutableStateFlow("")
+        val targetAddress: StateFlow<String> = _targetAddress.asStateFlow()
+
+        private val _isResolvingOriginAddress = MutableStateFlow(false)
+        val isResolvingOriginAddress: StateFlow<Boolean> = _isResolvingOriginAddress.asStateFlow()
+
+        private val _isResolvingTargetAddress = MutableStateFlow(false)
+        val isResolvingTargetAddress: StateFlow<Boolean> = _isResolvingTargetAddress.asStateFlow()
+
+        private val _selectedMode = MutableStateFlow(SpoofMode.STATIC)
+        val selectedMode: StateFlow<SpoofMode> = _selectedMode.asStateFlow()
+
+        private val _mapPinTarget = MutableStateFlow(MapPinTarget.DESTINATION)
+        val mapPinTarget: StateFlow<MapPinTarget> = _mapPinTarget.asStateFlow()
+
+        private val _cameraPosition = MutableStateFlow<LatLng?>(null)
+        val cameraPosition: StateFlow<LatLng?> = _cameraPosition.asStateFlow()
+
+        private val _hasRealLocation = MutableStateFlow(false)
+        val hasRealLocation: StateFlow<Boolean> = _hasRealLocation.asStateFlow()
+
+        private val _speedKmh = MutableStateFlow(15f)
+        val speedKmh: StateFlow<Float> = _speedKmh.asStateFlow()
+
+        private val _transportMode = MutableStateFlow(TransportMode.BIKE)
+        val transportMode: StateFlow<TransportMode> = _transportMode.asStateFlow()
+
+        private val _speedMode = MutableStateFlow(SpeedMode.MANUAL)
+        val speedMode: StateFlow<SpeedMode> = _speedMode.asStateFlow()
+
+        private val _joySpeedKmh = MutableStateFlow(5f)
+        val joySpeedKmh: StateFlow<Float> = _joySpeedKmh.asStateFlow()
+
+        private val _transitSpeedMultiplier = MutableStateFlow(1f)
+        val transitSpeedMultiplier: StateFlow<Float> = _transitSpeedMultiplier.asStateFlow()
+
+        private val _loopRoute = MutableStateFlow(false)
+        val loopRoute: StateFlow<Boolean> = _loopRoute.asStateFlow()
+
+        private val _floatingJoystickEnabled = MutableStateFlow(false)
+        val floatingJoystickEnabled: StateFlow<Boolean> = _floatingJoystickEnabled.asStateFlow()
+
+        val currentSpeedKmh: StateFlow<Float> = spoofLocationSource.currentSpeedKmh
+
+        val isSpoofing = MockLocationService.isActive
+        val isPaused = MockLocationService.isPaused
+        val currentSpoofedLocation = MockLocationService.currentLocation
+        val spoofMode = MockLocationService.currentMode
+        val elapsedSeconds = MockLocationService.elapsedSeconds
+        val totalDistanceTraveled = MockLocationService.totalDistanceTraveled
+        val currentHeading = MockLocationService.currentHeading
+
+        init {
+            viewModelScope.launch {
+                val savedModeName = runCatching { prefsDataStore.defaultTransportMode.first() }.getOrDefault("BIKE")
+                val mode =
+                    TransportMode.entries.firstOrNull { it.name == savedModeName }
+                        ?: TransportMode.BIKE
+                _transportMode.value = mode
+                _speedKmh.value = mode.defaultSpeedKmh
+            }
+        }
+
+        suspend fun searchPlaces(query: String): List<PlaceSuggestion> {
+            val bias = _cameraPosition.value ?: _originLatLng.value
+            return geocodingRepo.search(
+                query = query,
+                biasLat = bias?.latitude,
+                biasLon = bias?.longitude,
+            )
+        }
+
+        fun setTarget(
+            latLng: LatLng,
+            addressHint: String? = null,
+        ) {
+            _targetLatLng.value = latLng
+            if (!addressHint.isNullOrBlank()) {
+                targetReverseJob?.cancel()
+                _targetAddress.value = addressHint
+                _isResolvingTargetAddress.value = false
+            } else {
+                resolveTargetAddress(latLng)
+            }
+        }
+
+        fun setOrigin(
+            latLng: LatLng,
+            addressHint: String? = null,
+        ) {
+            _originLatLng.value = latLng
+            if (!addressHint.isNullOrBlank()) {
+                originReverseJob?.cancel()
+                _originAddress.value = addressHint
+                _isResolvingOriginAddress.value = false
+            } else {
+                resolveOriginAddress(latLng)
+            }
+        }
+
+        fun setOriginText(text: String) {
+            _originAddress.value = text
+        }
+
+        fun setTargetText(text: String) {
+            _targetAddress.value = text
+        }
+
+        fun setMapPinTarget(target: MapPinTarget) {
+            _mapPinTarget.value = target
+        }
+
+        fun updateCameraCenter(latLng: LatLng) {
+            _cameraPosition.value = latLng
+        }
+
+        fun swapOriginAndDestination() {
+            val orig = _originLatLng.value
+            val dest = _targetLatLng.value
+            val origAddr = _originAddress.value
+            val destAddr = _targetAddress.value
+            _originLatLng.value = dest
+            _targetLatLng.value = orig
+            _originAddress.value = destAddr
+            _targetAddress.value = origAddr
+        }
+
+        fun setMode(mode: SpoofMode) {
+            _selectedMode.value = mode
+            if (mode == SpoofMode.STATIC) {
+                _mapPinTarget.value = MapPinTarget.DESTINATION
+            }
+        }
+
+        fun setSpeedKmh(kmh: Float) {
+            _speedKmh.value = kmh
+        }
+
+        fun setTransportMode(mode: TransportMode) {
+            _transportMode.value = mode
+            _speedKmh.value = mode.defaultSpeedKmh
+        }
+
+        fun setSpeedMode(mode: SpeedMode) {
+            _speedMode.value = mode
+        }
+
+        fun setJoySpeedKmh(kmh: Float) {
+            _joySpeedKmh.value = kmh
+        }
+
+        fun setTransitSpeedMultiplier(multiplier: Float) {
+            _transitSpeedMultiplier.value = multiplier
+        }
+
+        fun setLoopRoute(enabled: Boolean) {
+            _loopRoute.value = enabled
+        }
+
+        fun setFloatingJoystickEnabled(enabled: Boolean) {
+            _floatingJoystickEnabled.value = enabled
+        }
+
+        fun useCurrentLocationAsOrigin() {
+            viewModelScope.launch {
+                val spoofed = MockLocationService.currentLocation.value
+                if (MockLocationService.isActive.value && spoofed != null) {
+                    _cameraPosition.value = spoofed
+                    setOrigin(spoofed)
+                    return@launch
+                }
+                val location = realLocationProvider.getLastLocation() ?: return@launch
+                val latLng = LatLng(location.latitude, location.longitude)
+                _hasRealLocation.value = true
+                _cameraPosition.value = latLng
+                setOrigin(latLng)
+            }
+        }
+
+        fun loadInitialLocation(forceCenter: Boolean = false) {
+            viewModelScope.launch {
+                spoofLocationSource.start()
+                val location = realLocationProvider.getLastLocation()
+                if (location != null) {
+                    val latLng = LatLng(location.latitude, location.longitude)
+                    _hasRealLocation.value = true
+                    _cameraPosition.value = latLng
+                    if (_originLatLng.value == null || forceCenter) {
+                        setOrigin(latLng)
+                    }
+                    if (_targetLatLng.value == null && _selectedMode.value == SpoofMode.STATIC) {
+                        setTarget(latLng)
+                    }
+                } else if (_cameraPosition.value == null) {
+                    val fallback = LatLng(DEFAULT_LAT, DEFAULT_LNG)
+                    _cameraPosition.value = fallback
+                    if (_originLatLng.value == null) {
+                        setOrigin(fallback)
+                    }
+                    if (_targetLatLng.value == null && _selectedMode.value == SpoofMode.STATIC) {
+                        setTarget(fallback)
+                    }
+                }
+            }
+        }
+
+        private fun resolveOriginAddress(latLng: LatLng) {
+            originReverseJob?.cancel()
+            originReverseJob =
+                viewModelScope.launch {
+                    _isResolvingOriginAddress.value = true
+                    val address = runCatching { geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude) }.getOrNull()
+                    if (!address.isNullOrBlank()) {
+                        _originAddress.value = address
+                    }
+                    _isResolvingOriginAddress.value = false
+                }
+        }
+
+        private fun resolveTargetAddress(latLng: LatLng) {
+            targetReverseJob?.cancel()
+            targetReverseJob =
+                viewModelScope.launch {
+                    _isResolvingTargetAddress.value = true
+                    val address = runCatching { geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude) }.getOrNull()
+                    if (!address.isNullOrBlank()) {
+                        _targetAddress.value = address
+                    }
+                    _isResolvingTargetAddress.value = false
+                }
+        }
+
+        companion object {
+            // Neutral default when GPS permission is denied or unavailable on emulator
+            private const val DEFAULT_LAT = 51.0447
+            private const val DEFAULT_LNG = -114.0719
+        }
+    }

@@ -11,26 +11,28 @@ plugins {
 
 // Keep release credentials local. Debug builds do not require this file.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = Properties().apply {
-    if (keystorePropertiesFile.isFile) {
-        keystorePropertiesFile.inputStream().use { load(it) }
+val keystoreProperties =
+    Properties().apply {
+        if (keystorePropertiesFile.isFile) {
+            keystorePropertiesFile.inputStream().use { load(it) }
+        }
     }
-}
 val hasReleaseSigning = keystorePropertiesFile.isFile
+
 fun requiredSigningProperty(name: String): String =
     keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
         ?: error("Missing $name in local keystore.properties")
 
 android {
-    namespace = "com.spoofer"
+    namespace = "com.spooferpro"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.spoofer"
+        applicationId = "com.spooferpro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1-alpha"
+        versionCode = 4
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -100,6 +102,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation("com.google.maps.android:maps-compose:6.1.2")
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("com.google.android.gms:play-services-location:21.3.0")
 
     implementation("com.google.dagger:hilt-android:2.51.1")

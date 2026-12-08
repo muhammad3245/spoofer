@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Spoofer"
+rootProject.name = "SpooferPro"
 include(":app")

@@ -1,0 +1,1000 @@
+package com.spooferpro.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.MainActivity
+import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.data.TransitSessionHolder
+import com.spooferpro.data.repository.HistoryRepository
+import com.spooferpro.location.MockLocationProvider
+import com.spooferpro.location.MockPermissionStatus
+import com.spooferpro.location.SpoofLocationSource
+import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.TransitLegMode
+import com.spooferpro.model.TransitPlaybackState
+import com.spooferpro.model.TransportMode
+import com.spooferpro.usecase.SpeedSimulationUseCase
+import com.spooferpro.usecase.StaticSpoofUseCase
+import com.spooferpro.usecase.TransitSimulationUseCase
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
+
+@AndroidEntryPoint
+class MockLocationService : Service() {
+    @Inject lateinit var mockLocationProvider: MockLocationProvider
+
+    @Inject lateinit var staticSpoofUseCase: StaticSpoofUseCase
+
+    @Inject lateinit var speedSimulationUseCase: SpeedSimulationUseCase
+
+    @Inject lateinit var transitSimulationUseCase: TransitSimulationUseCase
+
+    @Inject lateinit var transitSessionHolder: TransitSessionHolder
+
+    @Inject lateinit var historyRepo: HistoryRepository
+
+    @Inject lateinit var spoofLocationSource: SpoofLocationSource
+
+    @Inject lateinit var prefsDataStore: PreferencesDataStore
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickerJob: Job? = null
+    private var initJob: Job? = null
+
+    private var spoofMode: SpoofMode = SpoofMode.STATIC
+    private var staticLat = 0.0
+    private var staticLng = 0.0
+    private var activeLabel = ""
+    private var joyAngle = 0f
+    private var joyMagnitude = 0f
+    private var joySpeed = 0f
+    private var speedMps = 0f
+    private var destLat = 0.0
+    private var destLng = 0.0
+    private var transportMode: TransportMode = TransportMode.CAR
+    private var transitMultiplier = 1f
+    private var loopRoute = false
+    private var floatingOverlayEnabled = false
+    private var floatingJoystickWindow: FloatingJoystickWindow? = null
+    private var historySessionId: Long = -1
+    private var lastNotifText = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
+        when (intent?.action) {
+            ACTION_SET_STATIC -> {
+                initJob?.cancel()
+                spoofMode = SpoofMode.STATIC
+                staticLat = intent.getDoubleExtra(EXTRA_LATITUDE, 0.0)
+                staticLng = intent.getDoubleExtra(EXTRA_LONGITUDE, 0.0)
+                activeLabel = intent.getStringExtra(EXTRA_LABEL).orEmpty()
+                if (!ensureForegroundAndPermission()) return START_NOT_STICKY
+                startSpoofingTicker()
+            }
+            ACTION_START_JOYSTICK -> {
+                initJob?.cancel()
+                spoofMode = SpoofMode.JOYSTICK
+                staticLat = intent.getDoubleExtra(EXTRA_LATITUDE, 0.0)
+                staticLng = intent.getDoubleExtra(EXTRA_LONGITUDE, 0.0)
+                activeLabel = intent.getStringExtra(EXTRA_LABEL).orEmpty()
+                joySpeed = intent.getFloatExtra(EXTRA_SPEED, 1.4f)
+                floatingOverlayEnabled = intent.getBooleanExtra(EXTRA_FLOATING_OVERLAY, false)
+                joyAngle = 0f
+                joyMagnitude = 0f
+                if (!ensureForegroundAndPermission()) return START_NOT_STICKY
+                if (floatingOverlayEnabled) {
+                    showFloatingJoystick()
+                } else {
+                    floatingJoystickWindow?.dismiss()
+                }
+                startSpoofingTicker()
+            }
+            ACTION_SET_FLOATING_OVERLAY -> {
+                floatingOverlayEnabled = intent.getBooleanExtra(EXTRA_FLOATING_OVERLAY, false)
+                if (_isActive.value && spoofMode == SpoofMode.JOYSTICK && floatingOverlayEnabled) {
+                    showFloatingJoystick()
+                } else {
+                    floatingJoystickWindow?.dismiss()
+                }
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                if (_isActive.value) {
+                    _isPaused.value = !_isPaused.value
+                    updateNotification(staticLat, staticLng, force = true)
+                }
+            }
+            ACTION_CONFIRM_KEEP_SPOOFING -> {
+                _isAwaitingKeepSpoofing.value = false
+                cancelArrivalNotification()
+                if (_isActive.value) {
+                    updateNotification(staticLat, staticLng, force = true)
+                }
+            }
+            ACTION_UPDATE_JOYSTICK -> {
+                joyAngle = intent.getFloatExtra(EXTRA_ANGLE, joyAngle)
+                joyMagnitude = intent.getFloatExtra(EXTRA_MAGNITUDE, joyMagnitude)
+                if (intent.hasExtra(EXTRA_SPEED)) {
+                    joySpeed = intent.getFloatExtra(EXTRA_SPEED, joySpeed)
+                }
+            }
+            ACTION_UPDATE_MOVEMENT_SPEED -> {
+                if (intent.hasExtra(EXTRA_SPEED)) {
+                    speedMps = intent.getFloatExtra(EXTRA_SPEED, speedMps).coerceAtLeast(0.5f)
+                }
+            }
+            ACTION_UPDATE_TRANSIT_SPEED -> {
+                transitMultiplier = intent.getFloatExtra(EXTRA_MULTIPLIER, transitMultiplier).coerceIn(1f, 20f)
+                transitSimulationUseCase.updateSpeedMultiplier(transitMultiplier)
+            }
+            ACTION_START_MOVEMENT -> {
+                initJob?.cancel()
+                val reqOriginLat = intent.getDoubleExtra(EXTRA_LATITUDE, 0.0)
+                val reqOriginLng = intent.getDoubleExtra(EXTRA_LONGITUDE, 0.0)
+                val reqDestLat = intent.getDoubleExtra(EXTRA_DEST_LATITUDE, 0.0)
+                val reqDestLng = intent.getDoubleExtra(EXTRA_DEST_LONGITUDE, 0.0)
+                val reqSpeedMps = intent.getFloatExtra(EXTRA_SPEED, 4.17f).coerceAtLeast(0.5f)
+                val reqLabel = intent.getStringExtra(EXTRA_LABEL).orEmpty()
+                val reqLoopRoute = intent.getBooleanExtra(EXTRA_LOOP_ROUTE, false)
+                val reqTransportMode =
+                    intent.getStringExtra(EXTRA_TRANSPORT_MODE)
+                        ?.let { name -> TransportMode.entries.firstOrNull { it.name == name } }
+                        ?: TransportMode.CAR
+
+                _isAwaitingKeepSpoofing.value = false
+                cancelArrivalNotification()
+                if (!_isActive.value) {
+                    spoofMode = SpoofMode.DIRECTIONS
+                    staticLat = reqOriginLat
+                    staticLng = reqOriginLng
+                }
+
+                if (!ensureForegroundAndPermission("Loading route...")) return START_NOT_STICKY
+
+                initJob =
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            speedSimulationUseCase.initialize(
+                                origin = LatLng(reqOriginLat, reqOriginLng),
+                                destination = LatLng(reqDestLat, reqDestLng),
+                                transportMode = reqTransportMode,
+                            )
+                            logHistoryEnd()
+                            spoofMode = SpoofMode.DIRECTIONS
+                            staticLat = reqOriginLat
+                            staticLng = reqOriginLng
+                            destLat = reqDestLat
+                            destLng = reqDestLng
+                            speedMps = reqSpeedMps
+                            activeLabel = reqLabel
+                            loopRoute = reqLoopRoute
+                            transportMode = reqTransportMode
+                            _remainingDistance.value = speedSimulationUseCase.remainingDistance
+                            startSpoofingTicker()
+                        } catch (e: Exception) {
+                            _serviceError.value = e.message ?: "Failed to load directions route"
+                            if (!_isActive.value) {
+                                stopSpoofing(clearError = false)
+                            }
+                        }
+                    }
+            }
+            ACTION_START_TRANSIT -> {
+                initJob?.cancel()
+                val reqMultiplier = intent.getFloatExtra(EXTRA_MULTIPLIER, 1f).coerceIn(1f, 20f)
+                val reqLoopRoute = intent.getBooleanExtra(EXTRA_LOOP_ROUTE, false)
+                val reqLabel = transitSessionHolder.pendingAddressLabel.orEmpty()
+                val itinerary = transitSessionHolder.pendingItinerary
+
+                _isAwaitingKeepSpoofing.value = false
+                cancelArrivalNotification()
+
+                val firstCoord =
+                    itinerary?.legs?.firstOrNull()?.polyline?.firstOrNull()
+                        ?: itinerary?.legs?.firstOrNull()?.boardingStop?.location
+                if (!_isActive.value && firstCoord != null) {
+                    spoofMode = SpoofMode.TRANSIT
+                    staticLat = firstCoord.latitude
+                    staticLng = firstCoord.longitude
+                }
+
+                if (!ensureForegroundAndPermission("Preparing transit route...")) return START_NOT_STICKY
+
+                if (itinerary == null) {
+                    _serviceError.value = "No transit route selected"
+                    if (!_isActive.value) {
+                        stopSpoofing(clearError = false)
+                    }
+                    return START_NOT_STICKY
+                }
+
+                logHistoryEnd()
+                spoofMode = SpoofMode.TRANSIT
+                transitMultiplier = reqMultiplier
+                loopRoute = reqLoopRoute
+                activeLabel = reqLabel
+                if (firstCoord != null) {
+                    staticLat = firstCoord.latitude
+                    staticLng = firstCoord.longitude
+                }
+
+                transitSimulationUseCase.initialize(itinerary, transitMultiplier)
+                _remainingDistance.value = transitSimulationUseCase.remainingDistance
+                startSpoofingTicker()
+            }
+            ACTION_STOP -> stopSpoofing()
+        }
+
+        return START_STICKY
+    }
+
+    private fun ensureForegroundAndPermission(initialSubtitle: String? = null): Boolean {
+        val notification = buildNotification(staticLat, staticLng, initialSubtitle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        if (mockLocationProvider.checkMockPermission() != MockPermissionStatus.GRANTED ||
+            !mockLocationProvider.addTestProvider()
+        ) {
+            _serviceError.value =
+                mockLocationProvider.lastError
+                    ?: "Please Select SpooferPro as Mock Location App in Developer Options"
+            stopSpoofing(clearError = false)
+            return false
+        }
+        _serviceError.value = null
+        return true
+    }
+
+    private fun startSpoofingTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
+
+        _isActive.value = true
+        _isPaused.value = false
+        _isAwaitingKeepSpoofing.value = false
+        _hasReachedDestination.value = false
+        cancelArrivalNotification()
+        _currentMode.value = spoofMode
+        _elapsedSeconds.value = 0L
+        _totalDistanceTraveled.value = 0.0
+        _currentHeading.value = 0f
+        if (spoofMode != SpoofMode.TRANSIT) {
+            _transitState.value = null
+        }
+
+        spoofLocationSource.enterSpoofMode()
+
+        // Push an initial mock fix immediately so apps see the target right away
+        mockLocationProvider.setMockLocation(staticLat, staticLng)
+        spoofLocationSource.pushSpoofedLocation(staticLat, staticLng)
+        _currentLocation.value = LatLng(staticLat, staticLng)
+
+        tickerJob =
+            scope.launch {
+                logHistoryStart()
+                val startRealTime = SystemClock.elapsedRealtime()
+                var lastTickRealTime = startRealTime
+                var lastSettingsCheckTime = 0L
+                var jitterEnabled = true
+                var jitterIntensity = 2f
+                var configuredIntervalMs = 500L
+
+                while (true) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val deltaMs = (nowMs - lastTickRealTime).coerceIn(50L, 2000L)
+                    lastTickRealTime = nowMs
+                    _elapsedSeconds.value = (nowMs - startRealTime) / 1000L
+
+                    if (nowMs - lastSettingsCheckTime >= 2000L) {
+                        lastSettingsCheckTime = nowMs
+                        runCatching {
+                            jitterEnabled = prefsDataStore.jitterEnabled.first()
+                            jitterIntensity = prefsDataStore.jitterIntensity.first()
+                            configuredIntervalMs = prefsDataStore.gpsUpdateInterval.first()
+                        }
+                    }
+
+                    var subtitleOverride: String? = null
+                    val paused = _isPaused.value
+
+                    when (spoofMode) {
+                        SpoofMode.STATIC -> {
+                            val point =
+                                staticSpoofUseCase.getJitteredLocation(
+                                    target = LatLng(staticLat, staticLng),
+                                    jitterEnabled = jitterEnabled,
+                                    jitterRadiusMeters = jitterIntensity,
+                                )
+                            mockLocationProvider.setMockLocation(
+                                latitude = point.latitude,
+                                longitude = point.longitude,
+                                accuracy = if (jitterEnabled) 2.5f else 1.5f,
+                            )
+                            spoofLocationSource.pushSpoofedLocation(point.latitude, point.longitude)
+                            _currentLocation.value = point
+                        }
+                        SpoofMode.JOYSTICK -> {
+                            if (!paused) {
+                                val radians = Math.toRadians(joyAngle.toDouble())
+                                val joyMetersPerTick = joySpeed * (deltaMs / 1000.0)
+                                val deltaLat = joyMagnitude * joyMetersPerTick * cos(radians) * METERS_PER_DEGREE_LAT
+                                val cosLat = cos(Math.toRadians(staticLat)).coerceAtLeast(0.01)
+                                val deltaLng = joyMagnitude * joyMetersPerTick * sin(radians) / (111_320.0 * cosLat)
+
+                                staticLat += deltaLat
+                                staticLng += deltaLng
+                                val distanceThisTick = joyMagnitude * joyMetersPerTick
+                                _totalDistanceTraveled.value += distanceThisTick
+                            }
+
+                            val heading = MockLocationProvider.normalizeBearing(joyAngle)
+                            _currentHeading.value = heading
+                            val effectiveSpeed = if (paused) 0f else joySpeed * joyMagnitude
+
+                            mockLocationProvider.setMockLocation(
+                                latitude = staticLat,
+                                longitude = staticLng,
+                                bearing = heading,
+                                speed = effectiveSpeed,
+                            )
+                            spoofLocationSource.pushSpoofedLocation(staticLat, staticLng, heading, effectiveSpeed)
+                            _currentLocation.value = LatLng(staticLat, staticLng)
+                        }
+                        SpoofMode.DIRECTIONS -> {
+                            if (paused) {
+                                val point =
+                                    if (jitterEnabled) {
+                                        staticSpoofUseCase.getJitteredLocation(LatLng(staticLat, staticLng), true, jitterIntensity * 0.5f)
+                                    } else {
+                                        LatLng(staticLat, staticLng)
+                                    }
+                                mockLocationProvider.setMockLocation(
+                                    latitude = point.latitude,
+                                    longitude = point.longitude,
+                                    bearing = _currentHeading.value,
+                                    speed = 0f,
+                                )
+                                spoofLocationSource.pushSpoofedLocation(point.latitude, point.longitude, _currentHeading.value, 0f)
+                                _currentLocation.value = point
+                                subtitleOverride = "Paused"
+                            } else {
+                                val speedVariation = speedMps * (1f + (Random.nextFloat() - 0.5f) * 0.08f)
+                                val metersPerTick = speedVariation * (deltaMs / 1000f)
+                                val result = speedSimulationUseCase.tick(metersPerTick)
+                                if (result != null) {
+                                    val pos =
+                                        if (jitterEnabled) {
+                                            val microRadius = (jitterIntensity * 0.25f).coerceAtMost(0.35f)
+                                            staticSpoofUseCase.getJitteredLocation(result.position, true, microRadius)
+                                        } else {
+                                            result.position
+                                        }
+                                    val smoothedBearing = lerpBearing(_currentHeading.value, result.bearing, 0.35f)
+                                    mockLocationProvider.setMockLocation(
+                                        latitude = pos.latitude,
+                                        longitude = pos.longitude,
+                                        bearing = smoothedBearing,
+                                        speed = speedVariation,
+                                    )
+                                    spoofLocationSource.pushSpoofedLocation(
+                                        pos.latitude,
+                                        pos.longitude,
+                                        smoothedBearing,
+                                        speedVariation,
+                                    )
+                                    _currentLocation.value = pos
+                                    _currentHeading.value = smoothedBearing
+                                    staticLat = result.position.latitude
+                                    staticLng = result.position.longitude
+                                    _totalDistanceTraveled.value = result.totalDistance
+                                    _remainingDistance.value = speedSimulationUseCase.remainingDistance
+                                    if (result.arrived) {
+                                        if (loopRoute) {
+                                            speedSimulationUseCase.reverseAndRestart()
+                                        } else {
+                                            transitionToArrivalStaticHold(result.position)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SpoofMode.TRANSIT -> {
+                            if (paused) {
+                                val point =
+                                    if (jitterEnabled) {
+                                        staticSpoofUseCase.getJitteredLocation(LatLng(staticLat, staticLng), true, jitterIntensity * 0.5f)
+                                    } else {
+                                        LatLng(staticLat, staticLng)
+                                    }
+                                mockLocationProvider.setMockLocation(
+                                    latitude = point.latitude,
+                                    longitude = point.longitude,
+                                    bearing = _currentHeading.value,
+                                    speed = 0f,
+                                )
+                                spoofLocationSource.pushSpoofedLocation(point.latitude, point.longitude, _currentHeading.value, 0f)
+                                _currentLocation.value = point
+                                subtitleOverride = "Paused"
+                            } else {
+                                val tickResult = transitSimulationUseCase.tick(deltaMs)
+                                if (tickResult != null) {
+                                    val pos =
+                                        if (jitterEnabled && !tickResult.playbackState.isDwellingAtStop) {
+                                            val microRadius = (jitterIntensity * 0.2f).coerceAtMost(0.3f)
+                                            staticSpoofUseCase.getJitteredLocation(tickResult.position, true, microRadius)
+                                        } else {
+                                            tickResult.position
+                                        }
+                                    val smoothedBearing =
+                                        if (tickResult.playbackState.isDwellingAtStop) {
+                                            _currentHeading.value
+                                        } else {
+                                            lerpBearing(_currentHeading.value, tickResult.bearing, 0.35f)
+                                        }
+                                    mockLocationProvider.setMockLocation(
+                                        latitude = pos.latitude,
+                                        longitude = pos.longitude,
+                                        bearing = smoothedBearing,
+                                        speed = tickResult.speedMps,
+                                    )
+                                    spoofLocationSource.pushSpoofedLocation(
+                                        pos.latitude,
+                                        pos.longitude,
+                                        smoothedBearing,
+                                        tickResult.speedMps,
+                                    )
+                                    _currentLocation.value = pos
+                                    _currentHeading.value = smoothedBearing
+                                    staticLat = tickResult.position.latitude
+                                    staticLng = tickResult.position.longitude
+                                    _totalDistanceTraveled.value = tickResult.totalDistanceTraveled
+                                    _remainingDistance.value = tickResult.remainingDistance
+                                    _transitState.value = tickResult.playbackState
+                                    subtitleOverride = formatTransitNotification(tickResult.playbackState)
+                                    if (tickResult.arrived) {
+                                        if (loopRoute) {
+                                            transitSimulationUseCase.reverseAndRestart()
+                                        } else {
+                                            transitionToArrivalStaticHold(tickResult.position)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    updateNotification(staticLat, staticLng, subtitleOverride)
+
+                    val delayMs =
+                        when (spoofMode) {
+                            SpoofMode.STATIC -> configuredIntervalMs.coerceIn(250L, 5000L)
+                            SpoofMode.DIRECTIONS, SpoofMode.TRANSIT, SpoofMode.JOYSTICK ->
+                                (configuredIntervalMs / 2L).coerceIn(200L, 400L)
+                        }
+                    delay(delayMs)
+                }
+            }
+    }
+
+    private fun showFloatingJoystick() {
+        if (floatingJoystickWindow == null) {
+            floatingJoystickWindow =
+                FloatingJoystickWindow(
+                    context = applicationContext,
+                    onJoystickInput = { angle, mag ->
+                        joyAngle = angle
+                        joyMagnitude = mag
+                    },
+                    onStopRequested = {
+                        stopSpoofing()
+                    },
+                )
+        }
+        floatingJoystickWindow?.show()
+    }
+
+    private fun transitionToArrivalStaticHold(arrivalPos: LatLng) {
+        logHistoryEnd()
+        _lastArrivedMode.value = spoofMode
+        staticLat = arrivalPos.latitude
+        staticLng = arrivalPos.longitude
+        spoofMode = SpoofMode.STATIC
+        _currentMode.value = SpoofMode.STATIC
+        _transitState.value = null
+        _remainingDistance.value = 0.0
+        _currentHeading.value = 0f
+        _currentLocation.value = arrivalPos
+        _isPaused.value = false
+        _hasReachedDestination.value = true
+        _isAwaitingKeepSpoofing.value = true
+        lastNotifText = ""
+        mockLocationProvider.setMockLocation(
+            latitude = arrivalPos.latitude,
+            longitude = arrivalPos.longitude,
+            bearing = 0f,
+            speed = 0f,
+            accuracy = 2.0f,
+        )
+        spoofLocationSource.pushSpoofedLocation(arrivalPos.latitude, arrivalPos.longitude, 0f, 0f)
+        logHistoryStart()
+        updateNotification(arrivalPos.latitude, arrivalPos.longitude, force = true)
+        postKeepSpoofingNotification(arrivalPos.latitude, arrivalPos.longitude)
+    }
+
+    private fun stopSpoofing(clearError: Boolean = true) {
+        logHistoryEnd()
+        cancelArrivalNotification()
+        floatingJoystickWindow?.dismiss()
+        floatingJoystickWindow = null
+        initJob?.cancel()
+        initJob = null
+        tickerJob?.cancel()
+        tickerJob = null
+        _isActive.value = false
+        _isPaused.value = false
+        _isAwaitingKeepSpoofing.value = false
+        _hasReachedDestination.value = false
+        _lastArrivedMode.value = null
+        _currentMode.value = null
+        _currentLocation.value = null
+        _elapsedSeconds.value = 0L
+        _totalDistanceTraveled.value = 0.0
+        _remainingDistance.value = 0.0
+        _currentHeading.value = 0f
+        _transitState.value = null
+        if (clearError) {
+            _serviceError.value = null
+        }
+        spoofLocationSource.exitSpoofMode()
+        mockLocationProvider.removeTestProvider()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        logHistoryEnd()
+        floatingJoystickWindow?.dismiss()
+        floatingJoystickWindow = null
+        initJob?.cancel()
+        tickerJob?.cancel()
+        scope.cancel()
+        mockLocationProvider.removeTestProvider()
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        val channel =
+            NotificationChannel(
+                CHANNEL_ID,
+                "Location Spoofing",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Shows when location spoofing is active"
+                setSound(null, null)
+                enableVibration(false)
+            }
+        val arrivalChannel =
+            NotificationChannel(
+                ARRIVAL_CHANNEL_ID,
+                "Destination Arrival Prompts",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Asks whether to keep spoofing when you arrive at a destination"
+            }
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(arrivalChannel)
+    }
+
+    private fun mainActivityPendingIntent(changeDestination: Boolean = false): PendingIntent {
+        val intent =
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (changeDestination) {
+                    putExtra(EXTRA_CHANGE_DESTINATION, true)
+                }
+            }
+        return PendingIntent.getActivity(
+            this,
+            if (changeDestination) 11 else 10,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
+    private fun postKeepSpoofingNotification(
+        lat: Double,
+        lng: Double,
+    ) {
+        val yesIntent =
+            Intent(this, MockLocationService::class.java).apply {
+                action = ACTION_CONFIRM_KEEP_SPOOFING
+            }
+        val yesPendingIntent =
+            PendingIntent.getService(
+                this,
+                2,
+                yesIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
+        val stopIntent =
+            Intent(this, MockLocationService::class.java).apply {
+                action = ACTION_STOP
+            }
+        val stopPendingIntent =
+            PendingIntent.getService(
+                this,
+                3,
+                stopIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
+        val changeDestPendingIntent = mainActivityPendingIntent(changeDestination = true)
+        val placeText = activeLabel.takeIf { it.isNotBlank() } ?: formatCoordinate(lat, lng)
+
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, ARRIVAL_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+
+        val notification =
+            builder
+                .setContentTitle("Keep Spoofing?")
+                .setContentText("Arrived at $placeText. Yes to stay or change destination; No to turn off.")
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentIntent(changeDestPendingIntent)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "Yes, Keep",
+                        yesPendingIntent,
+                    ).build(),
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "Change Dest",
+                        changeDestPendingIntent,
+                    ).build(),
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "No, Stop",
+                        stopPendingIntent,
+                    ).build(),
+                )
+                .build()
+                .apply {
+                    flags = flags or Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR
+                }
+
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(ARRIVAL_NOTIFICATION_ID, notification)
+    }
+
+    private fun cancelArrivalNotification() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(ARRIVAL_NOTIFICATION_ID)
+    }
+
+    private fun buildNotification(
+        lat: Double,
+        lng: Double,
+        subtitleOverride: String? = null,
+    ): Notification {
+        val stopIntent =
+            Intent(this, MockLocationService::class.java).apply {
+                action = ACTION_STOP
+            }
+        val stopPendingIntent =
+            PendingIntent.getService(
+                this,
+                0,
+                stopIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
+        val pauseIntent =
+            Intent(this, MockLocationService::class.java).apply {
+                action = ACTION_TOGGLE_PAUSE
+            }
+        val pausePendingIntent =
+            PendingIntent.getService(
+                this,
+                1,
+                pauseIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+
+        val modeText =
+            when (spoofMode) {
+                SpoofMode.STATIC -> "Static"
+                SpoofMode.DIRECTIONS -> "Directions"
+                SpoofMode.TRANSIT -> "Transit"
+                SpoofMode.JOYSTICK -> "Joystick"
+            }
+
+        val detailText =
+            subtitleOverride
+                ?: activeLabel.takeIf { it.isNotBlank() }
+                ?: formatCoordinate(lat, lng)
+
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+
+        builder
+            .setContentTitle(
+                when {
+                    _isAwaitingKeepSpoofing.value -> "Keep Spoofing?"
+                    _hasReachedDestination.value -> "Holding Destination • Static"
+                    _isPaused.value -> "Location Spoofing Paused"
+                    else -> "Location Spoofing Active"
+                },
+            )
+            .setContentText("$modeText • $detailText")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(mainActivityPendingIntent(changeDestination = _hasReachedDestination.value))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+
+        if (_isAwaitingKeepSpoofing.value) {
+            val yesIntent =
+                Intent(this, MockLocationService::class.java).apply {
+                    action = ACTION_CONFIRM_KEEP_SPOOFING
+                }
+            val yesPendingIntent =
+                PendingIntent.getService(
+                    this,
+                    4,
+                    yesIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Yes, Keep",
+                    yesPendingIntent,
+                ).build(),
+            )
+        }
+
+        if (_hasReachedDestination.value && spoofMode == SpoofMode.STATIC) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Change Dest",
+                    mainActivityPendingIntent(changeDestination = true),
+                ).build(),
+            )
+        }
+
+        if (spoofMode != SpoofMode.STATIC) {
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (_isPaused.value) "Resume" else "Pause",
+                    pausePendingIntent,
+                ).build(),
+            )
+        }
+
+        return builder
+            .addAction(
+                Notification.Action.Builder(
+                    null,
+                    if (_hasReachedDestination.value) "No, Stop" else "Stop",
+                    stopPendingIntent,
+                ).build(),
+            )
+            .build()
+    }
+
+    private fun updateNotification(
+        lat: Double,
+        lng: Double,
+        subtitleOverride: String? = null,
+        force: Boolean = false,
+    ) {
+        val text = subtitleOverride ?: activeLabel.ifBlank { formatCoordinate(lat, lng) }
+        val pauseKey = "${_isPaused.value}|$text"
+        if (!force && pauseKey == lastNotifText) return
+        lastNotifText = pauseKey
+        val notification = buildNotification(lat, lng, subtitleOverride)
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    private fun formatTransitNotification(state: TransitPlaybackState): String {
+        val legDesc =
+            if (state.currentLegMode == TransitLegMode.WALK) {
+                "Walking"
+            } else {
+                listOfNotNull(state.currentLegMode.label, state.currentLine).joinToString(" ")
+            }
+        val status = if (state.isDwellingAtStop) "Boarding/Stop" else state.nextStopName
+        return listOfNotNull(legDesc, status).joinToString(" • ")
+    }
+
+    private fun lerpBearing(
+        fromDeg: Float,
+        toDeg: Float,
+        alpha: Float,
+    ): Float {
+        val diff = ((toDeg - fromDeg + 540f) % 360f) - 180f
+        return MockLocationProvider.normalizeBearing(fromDeg + diff * alpha)
+    }
+
+    private fun formatCoordinate(
+        lat: Double,
+        lng: Double,
+    ): String {
+        val latDir = if (lat >= 0) "N" else "S"
+        val lngDir = if (lng >= 0) "E" else "W"
+        return String.format("%.4f°%s, %.4f°%s", Math.abs(lat), latDir, Math.abs(lng), lngDir)
+    }
+
+    private fun logHistoryStart() {
+        scope.launch {
+            historySessionId =
+                historyRepo.startSession(
+                    mode = spoofMode.name,
+                    lat = staticLat,
+                    lng = staticLng,
+                    name = activeLabel.takeIf { it.isNotBlank() },
+                )
+        }
+    }
+
+    private fun logHistoryEnd() {
+        if (historySessionId <= 0) return
+        val id = historySessionId
+        historySessionId = -1
+        val distance =
+            if (spoofMode == SpoofMode.JOYSTICK ||
+                spoofMode == SpoofMode.DIRECTIONS ||
+                spoofMode == SpoofMode.TRANSIT
+            ) {
+                _totalDistanceTraveled.value.toFloat()
+            } else {
+                null
+            }
+        scope.launch {
+            historyRepo.endSession(id, distance)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "spoofing_channel"
+        private const val ARRIVAL_CHANNEL_ID = "arrival_prompt_channel"
+        private const val NOTIFICATION_ID = 1001
+        private const val ARRIVAL_NOTIFICATION_ID = 1002
+        private const val METERS_PER_DEGREE_LAT = 1.0 / 111_320.0
+
+        const val ACTION_SET_STATIC = "com.spooferpro.action.SET_STATIC"
+        const val ACTION_START_JOYSTICK = "com.spooferpro.action.START_JOYSTICK"
+        const val ACTION_UPDATE_JOYSTICK = "com.spooferpro.action.UPDATE_JOYSTICK"
+        const val ACTION_SET_FLOATING_OVERLAY = "com.spooferpro.action.SET_FLOATING_OVERLAY"
+        const val ACTION_START_MOVEMENT = "com.spooferpro.action.START_MOVEMENT"
+        const val ACTION_UPDATE_MOVEMENT_SPEED = "com.spooferpro.action.UPDATE_MOVEMENT_SPEED"
+        const val ACTION_START_TRANSIT = "com.spooferpro.action.START_TRANSIT"
+        const val ACTION_UPDATE_TRANSIT_SPEED = "com.spooferpro.action.UPDATE_TRANSIT_SPEED"
+        const val ACTION_TOGGLE_PAUSE = "com.spooferpro.action.TOGGLE_PAUSE"
+        const val ACTION_CONFIRM_KEEP_SPOOFING = "com.spooferpro.action.CONFIRM_KEEP_SPOOFING"
+        const val ACTION_STOP = "com.spooferpro.action.STOP"
+
+        const val EXTRA_LATITUDE = "latitude"
+        const val EXTRA_LONGITUDE = "longitude"
+        const val EXTRA_DEST_LATITUDE = "dest_latitude"
+        const val EXTRA_DEST_LONGITUDE = "dest_longitude"
+        const val EXTRA_SPEED = "speed"
+        const val EXTRA_ANGLE = "angle"
+        const val EXTRA_MAGNITUDE = "magnitude"
+        const val EXTRA_LABEL = "label"
+        const val EXTRA_TRANSPORT_MODE = "transport_mode"
+        const val EXTRA_MULTIPLIER = "multiplier"
+        const val EXTRA_LOOP_ROUTE = "loop_route"
+        const val EXTRA_FLOATING_OVERLAY = "floating_overlay"
+        const val EXTRA_CHANGE_DESTINATION = "change_destination"
+
+        val isActive: StateFlow<Boolean>
+            get() = _isActive.asStateFlow()
+        private val _isActive = MutableStateFlow(false)
+
+        val isPaused: StateFlow<Boolean>
+            get() = _isPaused.asStateFlow()
+        private val _isPaused = MutableStateFlow(false)
+
+        val isAwaitingKeepSpoofing: StateFlow<Boolean>
+            get() = _isAwaitingKeepSpoofing.asStateFlow()
+        private val _isAwaitingKeepSpoofing = MutableStateFlow(false)
+
+        val hasReachedDestination: StateFlow<Boolean>
+            get() = _hasReachedDestination.asStateFlow()
+        private val _hasReachedDestination = MutableStateFlow(false)
+
+        val lastArrivedMode: StateFlow<SpoofMode?>
+            get() = _lastArrivedMode.asStateFlow()
+        private val _lastArrivedMode = MutableStateFlow<SpoofMode?>(null)
+
+        val currentLocation: StateFlow<LatLng?>
+            get() = _currentLocation.asStateFlow()
+        private val _currentLocation = MutableStateFlow<LatLng?>(null)
+
+        val currentMode: StateFlow<SpoofMode?>
+            get() = _currentMode.asStateFlow()
+        private val _currentMode = MutableStateFlow<SpoofMode?>(null)
+
+        val elapsedSeconds: StateFlow<Long>
+            get() = _elapsedSeconds.asStateFlow()
+        private val _elapsedSeconds = MutableStateFlow(0L)
+
+        val totalDistanceTraveled: StateFlow<Double>
+            get() = _totalDistanceTraveled.asStateFlow()
+        private val _totalDistanceTraveled = MutableStateFlow(0.0)
+
+        val remainingDistance: StateFlow<Double>
+            get() = _remainingDistance.asStateFlow()
+        private val _remainingDistance = MutableStateFlow(0.0)
+
+        val currentHeading: StateFlow<Float>
+            get() = _currentHeading.asStateFlow()
+        private val _currentHeading = MutableStateFlow(0f)
+
+        val transitState: StateFlow<TransitPlaybackState?>
+            get() = _transitState.asStateFlow()
+        private val _transitState = MutableStateFlow<TransitPlaybackState?>(null)
+
+        val serviceError: StateFlow<String?>
+            get() = _serviceError.asStateFlow()
+        private val _serviceError = MutableStateFlow<String?>(null)
+    }
+}

@@ -1,0 +1,197 @@
+package com.spooferpro.data
+
+import com.google.android.gms.maps.model.LatLng
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.spooferpro.model.TransportMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+@Singleton
+class DirectionsRepository
+    @Inject
+    constructor(
+        private val okHttpClient: OkHttpClient,
+        private val gson: Gson,
+    ) {
+        private val cache =
+            object : LinkedHashMap<String, RouteInfo>(30, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RouteInfo>): Boolean {
+                    return size > 30
+                }
+            }
+
+        private var lastCallTime = 0L
+
+        suspend fun getRoute(
+            origin: LatLng,
+            destination: LatLng,
+            transportMode: TransportMode = TransportMode.CAR,
+        ): RouteInfo {
+            val straightDist = haversineMeters(origin, destination)
+            if (straightDist < 10.0) {
+                throw IOException("Origin and destination are the same location")
+            }
+
+            val cacheKey =
+                "${transportMode.name}:${origin.latitude},${origin.longitude}-${destination.latitude},${destination.longitude}"
+            synchronized(cache) {
+                cache[cacheKey]?.let { return it }
+            }
+
+            return withContext(Dispatchers.IO) {
+                val coords =
+                    "${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}"
+                val query = "?overview=full&geometries=polyline&alternatives=false"
+                val urls =
+                    when (transportMode) {
+                        TransportMode.WALK ->
+                            listOf(
+                                "https://routing.openstreetmap.de/routed-foot/route/v1/driving/$coords$query",
+                                "https://router.project-osrm.org/route/v1/foot/$coords$query",
+                            )
+                        TransportMode.BIKE ->
+                            listOf(
+                                "https://routing.openstreetmap.de/routed-bike/route/v1/driving/$coords$query",
+                                "https://router.project-osrm.org/route/v1/cycling/$coords$query",
+                            )
+                        TransportMode.CAR ->
+                            listOf(
+                                "https://router.project-osrm.org/route/v1/driving/$coords$query",
+                                "https://routing.openstreetmap.de/routed-car/route/v1/driving/$coords$query",
+                            )
+                    }
+
+                var lastError: Exception? = null
+                for (url in urls) {
+                    try {
+                        val route = fetchOsrmRoute(url, transportMode)
+                        synchronized(cache) { cache[cacheKey] = route }
+                        return@withContext route
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+
+                // Fallback to straight-line interpolated route if all routers fail
+                if (straightDist >= 10.0) {
+                    val speedMps = (transportMode.defaultSpeedKmh / 3.6).coerceAtLeast(1.0)
+                    val fallback =
+                        RouteInfo(
+                            polyline = interpolateLine(origin, destination, steps = 20),
+                            durationSeconds = (straightDist / speedMps).toInt().coerceAtLeast(1),
+                            distanceMeters = straightDist.toInt(),
+                        )
+                    return@withContext fallback
+                }
+
+                throw lastError ?: IOException("Could not compute route")
+            }
+        }
+
+        private fun fetchOsrmRoute(
+            url: String,
+            transportMode: TransportMode,
+        ): RouteInfo {
+            val request =
+                Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "SpooferProAndroid/1.2")
+                    .build()
+            okHttpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string() ?: throw IOException("Empty response from router")
+                if (!response.isSuccessful) {
+                    throw IOException("Router error ${response.code}")
+                }
+                val json = gson.fromJson(body, JsonObject::class.java)
+                if (json.get("code")?.asString != "Ok") {
+                    throw IOException("Router error: ${json.get("code")?.asString}")
+                }
+                val routes = json.getAsJsonArray("routes")
+                if (routes == null || routes.size() == 0) {
+                    throw IOException("No routes returned")
+                }
+                val route = routes[0].asJsonObject
+                val geometry = route.get("geometry").asString
+                val distance = route.get("distance").asDouble.toInt().coerceAtLeast(1)
+                val rawDuration = route.get("duration").asDouble.toInt()
+                val duration =
+                    if (rawDuration > 0) {
+                        rawDuration
+                    } else {
+                        (distance / (transportMode.defaultSpeedKmh / 3.6)).toInt().coerceAtLeast(1)
+                    }
+                val rawPolyline = PolylineDecoder.decode(geometry, precision = 5)
+                if (rawPolyline.size < 2) throw IOException("Route polyline too short")
+                val rounded = PolylineSmoother.roundCorners(rawPolyline)
+                val polyline =
+                    if (transportMode == TransportMode.WALK) {
+                        PolylineSmoother.offsetToSidewalk(rounded)
+                    } else {
+                        rounded
+                    }
+                return RouteInfo(
+                    polyline = polyline,
+                    durationSeconds = duration,
+                    distanceMeters = distance,
+                )
+            }
+        }
+
+        suspend fun getETA(
+            origin: LatLng,
+            destination: LatLng,
+            transportMode: TransportMode = TransportMode.CAR,
+        ): Int {
+            val now = System.currentTimeMillis()
+            val elapsed = now - lastCallTime
+            if (elapsed < 300L) {
+                delay(300L - elapsed)
+            }
+            lastCallTime = System.currentTimeMillis()
+            return getRoute(origin, destination, transportMode).durationSeconds
+        }
+
+        private fun interpolateLine(
+            origin: LatLng,
+            destination: LatLng,
+            steps: Int,
+        ): List<LatLng> {
+            return (0..steps).map { i ->
+                val f = i.toDouble() / steps
+                LatLng(
+                    origin.latitude + (destination.latitude - origin.latitude) * f,
+                    origin.longitude + (destination.longitude - origin.longitude) * f,
+                )
+            }
+        }
+
+        private fun haversineMeters(
+            a: LatLng,
+            b: LatLng,
+        ): Double {
+            val r = 6_371_000.0
+            val dLat = Math.toRadians(b.latitude - a.latitude)
+            val dLng = Math.toRadians(b.longitude - a.longitude)
+            val sinLat = sin(dLat / 2)
+            val sinLng = sin(dLng / 2)
+            val aVal = sinLat * sinLat + cos(Math.toRadians(a.latitude)) * cos(Math.toRadians(b.latitude)) * sinLng * sinLng
+            return r * 2 * atan2(sqrt(aVal), sqrt(1 - aVal))
+        }
+    }
+
+data class RouteInfo(
+    val polyline: List<LatLng>,
+    val durationSeconds: Int,
+    val distanceMeters: Int,
+)
