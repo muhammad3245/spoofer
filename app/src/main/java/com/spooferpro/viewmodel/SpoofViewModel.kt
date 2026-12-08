@@ -13,8 +13,12 @@ import com.spooferpro.data.DirectionsRepository
 import com.spooferpro.data.RouteInfo
 import com.spooferpro.data.TransitRepository
 import com.spooferpro.data.TransitSessionHolder
+import com.spooferpro.data.db.SpoofRoutineEntity
+import com.spooferpro.data.repository.RoutineRepository
+import com.spooferpro.data.repository.RoutineStop
 import com.spooferpro.location.MockLocationProvider
 import com.spooferpro.location.MockPermissionStatus
+import com.spooferpro.model.LiveTransitVehicle
 import com.spooferpro.model.NearbyDeparture
 import com.spooferpro.model.NearbyTransitStop
 import com.spooferpro.model.SpoofMode
@@ -25,9 +29,11 @@ import com.spooferpro.service.MockLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -41,6 +47,7 @@ class SpoofViewModel
         private val transitRepo: TransitRepository,
         private val transitSessionHolder: TransitSessionHolder,
         private val mockLocationProvider: MockLocationProvider,
+        private val routineRepo: RoutineRepository,
     ) : ViewModel() {
         private var routePreviewJob: Job? = null
         private var transitFetchJob: Job? = null
@@ -89,6 +96,21 @@ class SpoofViewModel
 
         private val _nearbyError = MutableStateFlow<String?>(null)
         val nearbyError: StateFlow<String?> = _nearbyError.asStateFlow()
+
+        private val _liveVehicles = MutableStateFlow<List<LiveTransitVehicle>>(emptyList())
+        val liveVehicles: StateFlow<List<LiveTransitVehicle>> = _liveVehicles.asStateFlow()
+
+        private val _showLiveVehicles = MutableStateFlow(false)
+        val showLiveVehicles: StateFlow<Boolean> = _showLiveVehicles.asStateFlow()
+
+        private val _isLoadingVehicles = MutableStateFlow(false)
+        val isLoadingVehicles: StateFlow<Boolean> = _isLoadingVehicles.asStateFlow()
+
+        val routines: StateFlow<List<SpoofRoutineEntity>> =
+            routineRepo.getAll()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+        val recordedTrack: StateFlow<List<LatLng>> = MockLocationService.recordedTrack
 
         val remainingDistance: StateFlow<Double> = MockLocationService.remainingDistance
         val transitState: StateFlow<TransitPlaybackState?> = MockLocationService.transitState
@@ -421,6 +443,163 @@ class SpoofViewModel
                     putExtra(MockLocationService.EXTRA_SPEED, speedMps)
                 }
             application.startService(intent)
+        }
+
+        fun toggleLiveVehicles(center: LatLng?) {
+            val next = !_showLiveVehicles.value
+            _showLiveVehicles.value = next
+            if (next && center != null) {
+                fetchLiveVehicles(center)
+            } else if (!next) {
+                _liveVehicles.value = emptyList()
+            }
+        }
+
+        fun fetchLiveVehicles(center: LatLng) {
+            viewModelScope.launch {
+                _isLoadingVehicles.value = true
+                runCatching { transitRepo.getLiveVehicles(center) }
+                    .onSuccess { _liveVehicles.value = it }
+                    .onFailure { _liveVehicles.value = emptyList() }
+                _isLoadingVehicles.value = false
+            }
+        }
+
+        fun boardLiveVehicle(
+            vehicle: LiveTransitVehicle,
+            walkOrigin: LatLng?,
+            multiplier: Float,
+            loopRoute: Boolean,
+        ) {
+            viewModelScope.launch {
+                _isLoadingTransit.value = true
+                _transitError.value = null
+                val itin =
+                    runCatching {
+                        transitRepo.getTripAsItinerary(
+                            tripId = vehicle.tripId,
+                            walkOrigin = walkOrigin,
+                            boardAtPosition = vehicle.currentPosition,
+                        )
+                    }.getOrNull()
+                _isLoadingTransit.value = false
+                if (itin != null) {
+                    _transitItineraries.value = listOf(itin)
+                    _selectedTransitIndex.value = 0
+                    startTransitSpoof(
+                        itinerary = itin,
+                        multiplier = multiplier,
+                        destinationLabel = "${vehicle.routeShortName} -> ${vehicle.toStopName}",
+                        loopRoute = loopRoute,
+                    )
+                } else {
+                    _transitError.value = "Could not load live trip path for ${vehicle.routeShortName}"
+                }
+            }
+        }
+
+        fun spoofDepartureNow(
+            stop: NearbyTransitStop,
+            departure: NearbyDeparture,
+            walkOrigin: LatLng?,
+            multiplier: Float,
+            loopRoute: Boolean,
+        ) {
+            val tid = departure.tripId ?: return
+            viewModelScope.launch {
+                _isLoadingNearby.value = true
+                _nearbyError.value = null
+                val itin =
+                    runCatching {
+                        transitRepo.getTripAsItinerary(
+                            tripId = tid,
+                            walkOrigin = walkOrigin,
+                            boardAtPosition = stop.location,
+                        )
+                    }.getOrNull()
+                _isLoadingNearby.value = false
+                if (itin != null) {
+                    _transitItineraries.value = listOf(itin)
+                    _selectedTransitIndex.value = 0
+                    startTransitSpoof(
+                        itinerary = itin,
+                        multiplier = multiplier,
+                        destinationLabel = "${departure.routeShortName} ${departure.headsign}",
+                        loopRoute = loopRoute,
+                    )
+                } else {
+                    _nearbyError.value = "Could not load route for ${departure.routeShortName}"
+                }
+            }
+        }
+
+        fun startGpxSpoof(
+            points: List<LatLng>,
+            speedMps: Float,
+            label: String,
+            loopRoute: Boolean,
+        ) {
+            if (!refreshMockPermission()) {
+                _showSetupDialog.value = true
+                return
+            }
+            _routePreview.value = points
+            transitSessionHolder.pendingCustomPolyline = points
+            val intent =
+                Intent(application, MockLocationService::class.java).apply {
+                    action = MockLocationService.ACTION_START_CUSTOM_POLYLINE
+                    putExtra(MockLocationService.EXTRA_SPEED, speedMps)
+                    putExtra(MockLocationService.EXTRA_LABEL, label)
+                    putExtra(MockLocationService.EXTRA_LOOP_ROUTE, loopRoute)
+                }
+            application.startForegroundService(intent)
+        }
+
+        fun decodeRoutineStops(entity: SpoofRoutineEntity): List<RoutineStop> = routineRepo.decodeStops(entity.stopsJson)
+
+        fun saveRoutine(
+            name: String,
+            stops: List<RoutineStop>,
+            scheduledHour: Int?,
+            scheduledMinute: Int?,
+            loopRoutine: Boolean,
+        ) {
+            viewModelScope.launch {
+                routineRepo.saveRoutine(name, stops, scheduledHour, scheduledMinute, loopRoutine)
+            }
+        }
+
+        fun runRoutine(routine: SpoofRoutineEntity) {
+            if (!refreshMockPermission()) {
+                _showSetupDialog.value = true
+                return
+            }
+            val stops = routineRepo.decodeStops(routine.stopsJson)
+            if (stops.isEmpty()) return
+            transitSessionHolder.pendingRoutineStops = stops
+            val intent =
+                Intent(application, MockLocationService::class.java).apply {
+                    action = MockLocationService.ACTION_START_ROUTINE
+                    putExtra(MockLocationService.EXTRA_ROUTINE_ID, routine.id)
+                    putExtra(MockLocationService.EXTRA_LABEL, routine.name)
+                }
+            application.startForegroundService(intent)
+        }
+
+        fun updateRoutineSchedule(
+            routine: SpoofRoutineEntity,
+            hour: Int?,
+            minute: Int?,
+        ) {
+            viewModelScope.launch {
+                routineRepo.updateSchedule(routine, hour, minute)
+            }
+        }
+
+        fun deleteRoutine(routine: SpoofRoutineEntity) {
+            viewModelScope.launch {
+                routineRepo.deleteRoutine(routine)
+            }
         }
 
         companion object {

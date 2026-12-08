@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -83,6 +86,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.data.GpxRouteManager
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
 import com.spooferpro.ui.component.JoystickOverlay
@@ -155,6 +159,10 @@ fun MapScreen(
     val nearbyDepartures by spoofViewModel.nearbyDepartures.collectAsState()
     val isLoadingNearby by spoofViewModel.isLoadingNearby.collectAsState()
     val nearbyError by spoofViewModel.nearbyError.collectAsState()
+    val liveVehicles by spoofViewModel.liveVehicles.collectAsState()
+    val showLiveVehicles by spoofViewModel.showLiveVehicles.collectAsState()
+    val isLoadingLiveVehicles by spoofViewModel.isLoadingVehicles.collectAsState()
+    val routines by spoofViewModel.routines.collectAsState()
 
     val favorites by favoriteViewModel.favorites.collectAsState()
 
@@ -165,10 +173,38 @@ fun MapScreen(
 
     var showFavoritesSheet by remember { mutableStateOf(false) }
     var showNearbySheet by remember { mutableStateOf(false) }
+    var showRoutinesSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
     val favoritesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val nearbySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val routinesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val importGpxLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                val xml =
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull().orEmpty()
+                val pts = GpxRouteManager.parseGpx(xml)
+                if (pts.size >= 2) {
+                    mapViewModel.setOrigin(pts.first())
+                    mapViewModel.setTarget(pts.last(), "GPX Destination")
+                    mapViewModel.setMode(SpoofMode.DIRECTIONS)
+                    val effectiveSpeed =
+                        if (speedMode == SpeedMode.CURRENT && currentSpeedKmh > 1f) {
+                            currentSpeedKmh / 3.6f
+                        } else {
+                            speedKmh / 3.6f
+                        }
+                    spoofViewModel.startGpxSpoof(pts, effectiveSpeed, "GPX Route", loopRoute)
+                    Toast.makeText(context, "Loaded GPX route (${pts.size} points)", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Could not find track points in GPX file", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
     var cameraTarget by remember { mutableStateOf<LatLng?>(null) }
     var cameraZoom by remember { mutableFloatStateOf(15.5f) }
@@ -483,6 +519,27 @@ fun MapScreen(
                 totalDistanceTraveled = totalDistanceTraveled,
                 currentHeading = currentHeading,
                 onSearchPlace = { query -> mapViewModel.searchPlaces(query) },
+                onImportGpx = { importGpxLauncher.launch(arrayOf("*/*")) },
+                onOpenRoutines = { showRoutinesSheet = true },
+                liveVehicles = liveVehicles,
+                showLiveVehicles = showLiveVehicles,
+                isLoadingLiveVehicles = isLoadingLiveVehicles,
+                onToggleLiveVehicles = {
+                    val center = currentSpoofedLocation ?: originLatLng ?: targetLatLng ?: cameraPosition
+                    spoofViewModel.toggleLiveVehicles(center)
+                },
+                onBoardLiveVehicle = { vehicle ->
+                    val walkOrig = currentSpoofedLocation ?: originLatLng
+                    spoofViewModel.boardLiveVehicle(vehicle, walkOrig, transitMultiplier, loopRoute)
+                },
+                onSpoofItineraryNow = { itinerary ->
+                    spoofViewModel.startTransitSpoof(
+                        itinerary = itinerary,
+                        multiplier = transitMultiplier,
+                        destinationLabel = targetAddress,
+                        loopRoute = loopRoute,
+                    )
+                },
             )
         },
     ) { _ ->
@@ -498,6 +555,7 @@ fun MapScreen(
                 currentSpoofedLocation = currentSpoofedLocation,
                 routePreview = routePreview,
                 selectedTransitItinerary = selectedTransitItinerary,
+                liveVehicles = liveVehicles,
                 cameraTarget = cameraTarget,
                 cameraZoom = cameraZoom,
                 cameraNonce = cameraNonce,
@@ -1089,8 +1147,32 @@ fun MapScreen(
                 mapViewModel.setTarget(stop.location, stop.name)
                 showNearbySheet = false
             },
+            onSpoofDepartureNow = { stop, dep ->
+                val walkOrig = currentSpoofedLocation ?: originLatLng
+                spoofViewModel.spoofDepartureNow(stop, dep, walkOrig, transitMultiplier, loopRoute)
+            },
             onDismiss = { showNearbySheet = false },
             sheetState = nearbySheetState,
+        )
+    }
+
+    if (showRoutinesSheet) {
+        RoutinesSheet(
+            routines = routines,
+            decodeStops = { spoofViewModel.decodeRoutineStops(it) },
+            currentOrigin = currentSpoofedLocation ?: originLatLng,
+            currentOriginLabel = originAddress,
+            currentTarget = targetLatLng,
+            currentTargetLabel = targetAddress,
+            onSearchPlace = { mapViewModel.searchPlaces(it) },
+            onSaveRoutine = { name, stops, hr, min, loop ->
+                spoofViewModel.saveRoutine(name, stops, hr, min, loop)
+            },
+            onRunRoutine = { routine -> spoofViewModel.runRoutine(routine) },
+            onUpdateSchedule = { routine, hr, min -> spoofViewModel.updateRoutineSchedule(routine, hr, min) },
+            onDeleteRoutine = { routine -> spoofViewModel.deleteRoutine(routine) },
+            onDismiss = { showRoutinesSheet = false },
+            sheetState = routinesSheetState,
         )
     }
 

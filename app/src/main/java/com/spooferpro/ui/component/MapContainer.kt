@@ -34,6 +34,7 @@ import com.google.maps.android.compose.rememberMarkerState
 import com.spooferpro.BuildConfig
 import com.spooferpro.R
 import com.spooferpro.location.SpoofLocationSource
+import com.spooferpro.model.LiveTransitVehicle
 import com.spooferpro.model.TransitItinerary
 import com.spooferpro.model.TransitLegMode
 import org.osmdroid.config.Configuration
@@ -59,6 +60,7 @@ fun SpooferMapView(
     currentSpoofedLocation: LatLng?,
     routePreview: List<LatLng>,
     selectedTransitItinerary: TransitItinerary?,
+    liveVehicles: List<LiveTransitVehicle> = emptyList(),
     cameraTarget: LatLng?,
     cameraZoom: Float,
     cameraNonce: Int,
@@ -79,6 +81,7 @@ fun SpooferMapView(
             currentSpoofedLocation = currentSpoofedLocation,
             routePreview = routePreview,
             selectedTransitItinerary = selectedTransitItinerary,
+            liveVehicles = liveVehicles,
             cameraTarget = cameraTarget,
             cameraZoom = cameraZoom,
             cameraNonce = cameraNonce,
@@ -95,6 +98,7 @@ fun SpooferMapView(
             currentSpoofedLocation = currentSpoofedLocation,
             routePreview = routePreview,
             selectedTransitItinerary = selectedTransitItinerary,
+            liveVehicles = liveVehicles,
             cameraTarget = cameraTarget,
             cameraZoom = cameraZoom,
             cameraNonce = cameraNonce,
@@ -118,6 +122,7 @@ private fun GoogleMapContainer(
     currentSpoofedLocation: LatLng?,
     routePreview: List<LatLng>,
     selectedTransitItinerary: TransitItinerary?,
+    liveVehicles: List<LiveTransitVehicle> = emptyList(),
     cameraTarget: LatLng?,
     cameraZoom: Float,
     cameraNonce: Int,
@@ -206,6 +211,15 @@ private fun GoogleMapContainer(
             )
         }
 
+        liveVehicles.forEach { v ->
+            Marker(
+                state = rememberMarkerState(key = v.tripId, position = v.currentPosition),
+                title = "${v.mode.label} ${v.routeShortName}",
+                snippet = "${v.fromStopName} -> ${v.toStopName}",
+                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN),
+            )
+        }
+
         currentSpoofedLocation?.let { loc ->
             Circle(
                 center = loc,
@@ -227,6 +241,7 @@ private fun OsmMapContainer(
     currentSpoofedLocation: LatLng?,
     routePreview: List<LatLng>,
     selectedTransitItinerary: TransitItinerary?,
+    liveVehicles: List<LiveTransitVehicle> = emptyList(),
     cameraTarget: LatLng?,
     cameraZoom: Float,
     cameraNonce: Int,
@@ -388,6 +403,22 @@ private fun OsmMapContainer(
                                 }
                             },
                         )
+                    },
+                )
+            }
+
+            liveVehicles.forEach { v ->
+                mv.overlays.add(
+                    OsmMarker(mv).apply {
+                        position = GeoPoint(v.currentPosition.latitude, v.currentPosition.longitude)
+                        title = "${v.mode.label} ${v.routeShortName}: ${v.fromStopName} -> ${v.toStopName}"
+                        setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                        val hex =
+                            v.colorHex?.let {
+                                val normalized = if (it.startsWith("#")) it else "#$it"
+                                runCatching { AndroidColor.parseColor(normalized) }.getOrNull()
+                            } ?: AndroidColor.parseColor("#0EA5E9")
+                        icon = createDotDrawable(hex, 24)
                     },
                 )
             }

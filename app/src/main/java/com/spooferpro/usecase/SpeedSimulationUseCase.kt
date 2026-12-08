@@ -21,6 +21,10 @@ class SpeedSimulationUseCase
         private var currentSegmentIndex = 0
         private var progressAlongSegment = 0.0
         private var lastBearing = 0f
+        private var stopAndGoActive = false
+        private var pauseRemainingMs = 0L
+        private var pausedAtVertex = mutableSetOf<Int>()
+        private var intersectionVertices = emptySet<Int>()
         var totalDistanceTraveled = 0.0
             private set
 
@@ -41,23 +45,57 @@ class SpeedSimulationUseCase
             origin: LatLng,
             destination: LatLng,
             transportMode: TransportMode = TransportMode.CAR,
+            stopAndGoEnabled: Boolean = false,
         ): RouteInfo {
             val route = directionsRepo.getRoute(origin, destination, transportMode)
-            polylinePoints = route.polyline
+            initializePolyline(route.polyline, stopAndGoEnabled)
+            return route
+        }
+
+        fun initializeCustomPolyline(
+            polyline: List<LatLng>,
+            stopAndGoEnabled: Boolean = false,
+        ) {
+            initializePolyline(polyline, stopAndGoEnabled)
+        }
+
+        private fun initializePolyline(
+            polyline: List<LatLng>,
+            stopAndGoEnabled: Boolean,
+        ) {
+            polylinePoints = polyline
             currentSegmentIndex = 0
             progressAlongSegment = 0.0
             totalDistanceTraveled = 0.0
+            stopAndGoActive = stopAndGoEnabled
+            pauseRemainingMs = 0L
+            pausedAtVertex.clear()
+            intersectionVertices = detectIntersections(polylinePoints)
             lastBearing =
                 if (polylinePoints.size >= 2) {
                     normalizeBearing(calculateBearing(polylinePoints[0], polylinePoints[1]))
                 } else {
                     0f
                 }
-            return route
         }
 
-        fun tick(distanceThisTickMeters: Float): MovementResult? {
+        fun tick(
+            distanceThisTickMeters: Float,
+            deltaMs: Long = 500L,
+        ): MovementResult? {
             if (currentSegmentIndex >= polylinePoints.lastIndex) return null
+
+            if (stopAndGoActive && pauseRemainingMs > 0L) {
+                pauseRemainingMs = (pauseRemainingMs - deltaMs).coerceAtLeast(0L)
+                val pos = polylinePoints[currentSegmentIndex]
+                return MovementResult(
+                    position = pos,
+                    bearing = lastBearing,
+                    totalDistance = totalDistanceTraveled,
+                    arrived = false,
+                    isPausedAtIntersection = true,
+                )
+            }
 
             var remainingMeters = distanceThisTickMeters.toDouble().coerceAtLeast(0.0)
 
@@ -85,6 +123,20 @@ class SpeedSimulationUseCase
                     lastBearing = normalizeBearing(calculateBearing(segStart, segEnd))
                     currentSegmentIndex++
                     progressAlongSegment = 0.0
+                    if (stopAndGoActive &&
+                        currentSegmentIndex < polylinePoints.lastIndex &&
+                        intersectionVertices.contains(currentSegmentIndex) &&
+                        pausedAtVertex.add(currentSegmentIndex)
+                    ) {
+                        pauseRemainingMs = kotlin.random.Random.nextLong(2200L, 4800L)
+                        return MovementResult(
+                            position = polylinePoints[currentSegmentIndex],
+                            bearing = lastBearing,
+                            totalDistance = totalDistanceTraveled,
+                            arrived = false,
+                            isPausedAtIntersection = true,
+                        )
+                    }
                 }
             }
 
@@ -96,7 +148,28 @@ class SpeedSimulationUseCase
             polylinePoints = polylinePoints.reversed()
             currentSegmentIndex = 0
             progressAlongSegment = 0.0
+            pauseRemainingMs = 0L
+            pausedAtVertex.clear()
+            intersectionVertices = detectIntersections(polylinePoints)
             lastBearing = normalizeBearing(calculateBearing(polylinePoints[0], polylinePoints[1]))
+        }
+
+        private fun detectIntersections(points: List<LatLng>): Set<Int> {
+            if (points.size < 3) return emptySet()
+            val result = mutableSetOf<Int>()
+            var distSinceLastStop = 0.0
+            for (i in 1 until points.lastIndex) {
+                distSinceLastStop += distanceBetween(points[i - 1], points[i])
+                if (distSinceLastStop < 65.0) continue
+                val b1 = calculateBearing(points[i - 1], points[i])
+                val b2 = calculateBearing(points[i], points[i + 1])
+                val turnDeg = kotlin.math.abs(((b2 - b1 + 540f) % 360f) - 180f)
+                if (turnDeg >= 38f) {
+                    result.add(i)
+                    distSinceLastStop = 0.0
+                }
+            }
+            return result
         }
 
         companion object {
@@ -151,4 +224,5 @@ data class MovementResult(
     val bearing: Float,
     val totalDistance: Double,
     val arrived: Boolean,
+    val isPausedAtIntersection: Boolean = false,
 )

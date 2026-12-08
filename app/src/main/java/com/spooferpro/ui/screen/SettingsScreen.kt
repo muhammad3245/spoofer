@@ -55,6 +55,9 @@ fun SettingsScreen(
     val transportMode by viewModel.defaultTransportMode.collectAsState()
     val darkTheme by viewModel.darkTheme.collectAsState()
     val googleApiKey by viewModel.googleMapsApiKey.collectAsState()
+    val sidewalkSide by viewModel.sidewalkSide.collectAsState()
+    val sidewalkOffset by viewModel.sidewalkOffsetMeters.collectAsState()
+    val stopAndGoEnabled by viewModel.stopAndGoEnabled.collectAsState()
     val scope = rememberCoroutineScope()
 
     Scaffold(
@@ -189,6 +192,66 @@ fun SettingsScreen(
                     )
                 }
             }
+            ListItem(
+                headlineContent = { Text("Walking Sidewalk Side") },
+                supportingContent = { Text("Aligns walking routes onto sidewalk instead of street center") },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("LEFT" to "Left", "CENTER" to "Center", "RIGHT" to "Right").forEach { (key, label) ->
+                    FilterChip(
+                        selected = sidewalkSide == key,
+                        onClick = { viewModel.setSidewalkSide(key) },
+                        label = { Text(label) },
+                        colors =
+                            FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                    )
+                }
+            }
+            if (sidewalkSide != "CENTER") {
+                ListItem(
+                    headlineContent = { Text("Sidewalk Offset") },
+                    trailingContent = {
+                        Text(
+                            "%.1fm".format(sidewalkOffset),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                )
+                Slider(
+                    value = sidewalkOffset.coerceIn(0f, 6f),
+                    onValueChange = { viewModel.setSidewalkOffsetMeters(it) },
+                    valueRange = 0f..6f,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
+                )
+            }
+            ListItem(
+                headlineContent = { Text("Traffic & Crosswalk Pauses") },
+                supportingContent = { Text("Brief realistic 2–5s pause at intersections while moving") },
+                trailingContent = {
+                    Switch(
+                        checked = stopAndGoEnabled,
+                        onCheckedChange = { viewModel.setStopAndGoEnabled(it) },
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             CategoryHeader("Transit & Maps")
@@ -220,7 +283,7 @@ fun SettingsScreen(
             CategoryHeader("About")
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(
-                    "SpooferPro v1.2",
+                    "SpooferPro v1.3",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(8.dp))

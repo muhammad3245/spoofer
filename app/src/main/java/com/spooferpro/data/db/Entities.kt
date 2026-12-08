@@ -24,3 +24,14 @@ data class SpoofHistoryEntity(
     val endTime: Long? = null,
     val distanceTraveled: Float? = null,
 )
+
+@Entity(tableName = "saved_routines")
+data class SpoofRoutineEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val stopsJson: String,
+    val scheduledHour: Int? = null,
+    val scheduledMinute: Int? = null,
+    val loopRoutine: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+)

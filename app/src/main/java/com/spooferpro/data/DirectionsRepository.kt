@@ -6,6 +6,7 @@ import com.google.gson.JsonObject
 import com.spooferpro.model.TransportMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,6 +24,7 @@ class DirectionsRepository
     constructor(
         private val okHttpClient: OkHttpClient,
         private val gson: Gson,
+        private val prefsDataStore: PreferencesDataStore,
     ) {
         private val cache =
             object : LinkedHashMap<String, RouteInfo>(30, 0.75f, true) {
@@ -43,8 +45,27 @@ class DirectionsRepository
                 throw IOException("Origin and destination are the same location")
             }
 
+            val sidewalkSide =
+                if (transportMode == TransportMode.WALK) {
+                    runCatching { prefsDataStore.sidewalkSide.first() }.getOrDefault("RIGHT")
+                } else {
+                    "CENTER"
+                }
+            val sidewalkOffset =
+                if (transportMode == TransportMode.WALK) {
+                    runCatching { prefsDataStore.sidewalkOffsetMeters.first() }.getOrDefault(3.8f)
+                } else {
+                    0f
+                }
+            val effectiveSignedOffset =
+                when (sidewalkSide.uppercase()) {
+                    "LEFT" -> -sidewalkOffset.toDouble()
+                    "CENTER" -> 0.0
+                    else -> sidewalkOffset.toDouble()
+                }
             val cacheKey =
-                "${transportMode.name}:${origin.latitude},${origin.longitude}-${destination.latitude},${destination.longitude}"
+                "${transportMode.name}:$effectiveSignedOffset:" +
+                    "${origin.latitude},${origin.longitude}-${destination.latitude},${destination.longitude}"
             synchronized(cache) {
                 cache[cacheKey]?.let { return it }
             }
@@ -75,7 +96,7 @@ class DirectionsRepository
                 var lastError: Exception? = null
                 for (url in urls) {
                     try {
-                        val route = fetchOsrmRoute(url, transportMode)
+                        val route = fetchOsrmRoute(url, transportMode, effectiveSignedOffset)
                         synchronized(cache) { cache[cacheKey] = route }
                         return@withContext route
                     } catch (e: Exception) {
@@ -102,6 +123,7 @@ class DirectionsRepository
         private fun fetchOsrmRoute(
             url: String,
             transportMode: TransportMode,
+            sidewalkSignedMeters: Double,
         ): RouteInfo {
             val request =
                 Request.Builder()
@@ -135,8 +157,8 @@ class DirectionsRepository
                 if (rawPolyline.size < 2) throw IOException("Route polyline too short")
                 val rounded = PolylineSmoother.roundCorners(rawPolyline)
                 val polyline =
-                    if (transportMode == TransportMode.WALK) {
-                        PolylineSmoother.offsetToSidewalk(rounded)
+                    if (transportMode == TransportMode.WALK && sidewalkSignedMeters != 0.0) {
+                        PolylineSmoother.offsetToSidewalk(rounded, lateralMeters = sidewalkSignedMeters)
                     } else {
                         rounded
                     }

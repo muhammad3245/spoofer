@@ -57,6 +57,7 @@ fun NearbyTransitSheet(
     onSetStaticTarget: (NearbyTransitStop) -> Unit,
     onSetOrigin: (NearbyTransitStop) -> Unit,
     onSetDestination: (NearbyTransitStop) -> Unit,
+    onSpoofDepartureNow: (NearbyTransitStop, NearbyDeparture) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     sheetState: SheetState,
 ) {
@@ -188,6 +189,15 @@ fun NearbyTransitSheet(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
+                                if (dep.tripId != null && selectedStop != null) {
+                                    Spacer(Modifier.width(6.dp))
+                                    TextButton(onClick = {
+                                        onSpoofDepartureNow(selectedStop, dep)
+                                        onDismiss()
+                                    }) {
+                                        Text("Spoof Now")
+                                    }
+                                }
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

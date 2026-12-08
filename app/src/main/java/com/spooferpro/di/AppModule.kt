@@ -12,6 +12,7 @@ import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
 import com.google.gson.Gson
 import com.spooferpro.data.db.SavedLocationDao
+import com.spooferpro.data.db.SavedRoutineDao
 import com.spooferpro.data.db.SpoofHistoryDao
 import com.spooferpro.data.db.SpooferDatabase
 import dagger.Module
@@ -32,6 +33,22 @@ object AppModule {
         object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE saved_locations ADD COLUMN address TEXT")
+            }
+        }
+
+    private val MIGRATION_2_3 =
+        object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `saved_routines` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`stopsJson` TEXT NOT NULL, " +
+                        "`scheduledHour` INTEGER, " +
+                        "`scheduledMinute` INTEGER, " +
+                        "`loopRoutine` INTEGER NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL)",
+                )
             }
         }
 
@@ -82,7 +99,7 @@ object AppModule {
             context,
             SpooferDatabase::class.java,
             "spoofer.db",
-        ).addMigrations(MIGRATION_1_2)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
     }
 
@@ -91,4 +108,7 @@ object AppModule {
 
     @Provides
     fun provideSpoofHistoryDao(db: SpooferDatabase): SpoofHistoryDao = db.spoofHistoryDao()
+
+    @Provides
+    fun provideSavedRoutineDao(db: SpooferDatabase): SavedRoutineDao = db.savedRoutineDao()
 }

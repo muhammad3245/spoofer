@@ -40,6 +40,18 @@ class SettingsViewModel
             prefs.googleMapsApiKey
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+        val sidewalkSide: StateFlow<String> =
+            prefs.sidewalkSide
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "RIGHT")
+
+        val sidewalkOffsetMeters: StateFlow<Float> =
+            prefs.sidewalkOffsetMeters
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3.8f)
+
+        val stopAndGoEnabled: StateFlow<Boolean> =
+            prefs.stopAndGoEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
         fun setGpsUpdateInterval(ms: Long) {
             viewModelScope.launch { prefs.setGpsUpdateInterval(ms) }
         }
@@ -62,5 +74,17 @@ class SettingsViewModel
 
         fun setGoogleMapsApiKey(apiKey: String) {
             viewModelScope.launch { prefs.setGoogleMapsApiKey(apiKey) }
+        }
+
+        fun setSidewalkSide(side: String) {
+            viewModelScope.launch { prefs.setSidewalkSide(side) }
+        }
+
+        fun setSidewalkOffsetMeters(meters: Float) {
+            viewModelScope.launch { prefs.setSidewalkOffsetMeters(meters) }
+        }
+
+        fun setStopAndGoEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setStopAndGoEnabled(enabled) }
         }
     }

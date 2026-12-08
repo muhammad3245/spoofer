@@ -2,8 +2,11 @@ package com.spooferpro.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.data.GpxRouteManager
 import com.spooferpro.data.db.SpoofHistoryEntity
 import com.spooferpro.data.repository.HistoryRepository
+import com.spooferpro.service.MockLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +47,15 @@ class HistoryViewModel
         fun clearAll() {
             viewModelScope.launch {
                 historyRepo.clearAll()
+            }
+        }
+
+        fun buildExportGpx(): String {
+            val livePts: List<LatLng> = MockLocationService.recordedTrack.value
+            return if (livePts.size >= 2) {
+                GpxRouteManager.exportTrackToGpx("SpooferPro Track", livePts)
+            } else {
+                GpxRouteManager.exportHistoryToGpx(historyEntries.value)
             }
         }
     }

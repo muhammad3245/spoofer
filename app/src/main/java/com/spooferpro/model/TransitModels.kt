@@ -86,4 +86,18 @@ data class NearbyDeparture(
     val departureEpochSec: Long,
     val isRealTime: Boolean,
     val delayMinutes: Int = 0,
+    val tripId: String? = null,
+)
+
+data class LiveTransitVehicle(
+    val tripId: String,
+    val routeShortName: String,
+    val mode: TransitLegMode,
+    val fromStopName: String,
+    val toStopName: String,
+    val currentPosition: LatLng,
+    val bearing: Float,
+    val colorHex: String? = null,
+    val departureEpochSec: Long,
+    val arrivalEpochSec: Long,
 )

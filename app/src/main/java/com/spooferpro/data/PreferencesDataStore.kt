@@ -24,6 +24,9 @@ class PreferencesDataStore
         val defaultTransportMode: Flow<String> = dataStore.data.map { it[KEY_TRANSPORT_MODE] ?: "BIKE" }
         val darkTheme: Flow<Boolean> = dataStore.data.map { it[KEY_DARK_THEME] ?: true }
         val googleMapsApiKey: Flow<String> = dataStore.data.map { it[KEY_GOOGLE_API_KEY] ?: "" }
+        val sidewalkSide: Flow<String> = dataStore.data.map { it[KEY_SIDEWALK_SIDE] ?: "RIGHT" }
+        val sidewalkOffsetMeters: Flow<Float> = dataStore.data.map { it[KEY_SIDEWALK_OFFSET] ?: 3.8f }
+        val stopAndGoEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_STOP_AND_GO] ?: true }
 
         suspend fun setGpsUpdateInterval(ms: Long) {
             dataStore.edit { it[KEY_GPS_INTERVAL] = ms }
@@ -49,6 +52,18 @@ class PreferencesDataStore
             dataStore.edit { it[KEY_GOOGLE_API_KEY] = apiKey.trim() }
         }
 
+        suspend fun setSidewalkSide(side: String) {
+            dataStore.edit { it[KEY_SIDEWALK_SIDE] = side }
+        }
+
+        suspend fun setSidewalkOffsetMeters(meters: Float) {
+            dataStore.edit { it[KEY_SIDEWALK_OFFSET] = meters.coerceIn(0f, 6f) }
+        }
+
+        suspend fun setStopAndGoEnabled(enabled: Boolean) {
+            dataStore.edit { it[KEY_STOP_AND_GO] = enabled }
+        }
+
         companion object {
             private val KEY_GPS_INTERVAL = longPreferencesKey("gps_interval")
             private val KEY_JITTER_ENABLED = booleanPreferencesKey("jitter_enabled")
@@ -56,5 +71,8 @@ class PreferencesDataStore
             private val KEY_TRANSPORT_MODE = stringPreferencesKey("transport_mode")
             private val KEY_DARK_THEME = booleanPreferencesKey("dark_theme")
             private val KEY_GOOGLE_API_KEY = stringPreferencesKey("google_maps_api_key")
+            private val KEY_SIDEWALK_SIDE = stringPreferencesKey("sidewalk_side")
+            private val KEY_SIDEWALK_OFFSET = floatPreferencesKey("sidewalk_offset")
+            private val KEY_STOP_AND_GO = booleanPreferencesKey("stop_and_go_enabled")
         }
     }

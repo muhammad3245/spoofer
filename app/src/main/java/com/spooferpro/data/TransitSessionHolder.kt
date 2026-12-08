@@ -1,6 +1,7 @@
 package com.spooferpro.data
 
 import com.google.android.gms.maps.model.LatLng
+import com.spooferpro.data.repository.RoutineStop
 import com.spooferpro.model.TransitItinerary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,12 @@ class TransitSessionHolder
 
         @Volatile
         var pendingAddressLabel: String? = null
+
+        @Volatile
+        var pendingCustomPolyline: List<LatLng>? = null
+
+        @Volatile
+        var pendingRoutineStops: List<RoutineStop>? = null
 
         private val _pendingSharedLocation = MutableStateFlow<LatLng?>(null)
         val pendingSharedLocation: StateFlow<LatLng?> = _pendingSharedLocation.asStateFlow()

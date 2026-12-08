@@ -6,6 +6,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.spooferpro.BuildConfig
+import com.spooferpro.model.LiveTransitVehicle
 import com.spooferpro.model.NearbyDeparture
 import com.spooferpro.model.NearbyTransitStop
 import com.spooferpro.model.TransitItinerary
@@ -894,14 +895,158 @@ class TransitRepository
                         val schedEpoch = schedIso?.let { parseIsoEpoch(it) } ?: depEpoch
                         val delayMin = ((depEpoch - schedEpoch) / 60L).toInt()
                         val realTime = obj.get("realTime")?.asBoolean == true
+                        val tripId = obj.get("tripId")?.asStringOrNull()
                         NearbyDeparture(
                             routeShortName = route,
                             headsign = headsign,
                             departureEpochSec = depEpoch,
                             isRealTime = realTime,
                             delayMinutes = delayMin,
+                            tripId = tripId,
                         )
                     }
+                }
+            }
+
+        suspend fun getLiveVehicles(
+            center: LatLng,
+            radiusMeters: Double = 2200.0,
+        ): List<LiveTransitVehicle> =
+            withContext(Dispatchers.IO) {
+                val dLat = radiusMeters / 111_320.0
+                val cosLat = cos(Math.toRadians(center.latitude)).coerceAtLeast(0.1)
+                val dLng = radiusMeters / (111_320.0 * cosLat)
+                val now = Instant.now()
+                val startIso = java.net.URLEncoder.encode(now.minusSeconds(120).toString(), "UTF-8")
+                val endIso = java.net.URLEncoder.encode(now.plusSeconds(300).toString(), "UTF-8")
+                val minLat = center.latitude - dLat
+                val minLng = center.longitude - dLng
+                val maxLat = center.latitude + dLat
+                val maxLng = center.longitude + dLng
+                val url =
+                    "https://api.transitous.org/api/v1/map/trips" +
+                        "?min=$minLat,$minLng&max=$maxLat,$maxLng&zoom=17&startTime=$startIso&endTime=$endIso"
+                val request = Request.Builder().url(url).header("User-Agent", "SpooferProAndroid/1.3").build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("Live vehicles error ${response.code}")
+                    val body = response.body?.string() ?: return@withContext emptyList()
+                    val arr = gson.fromJson(body, JsonArray::class.java) ?: return@withContext emptyList()
+                    val nowEpoch = now.epochSecond
+                    val seenTrips = HashSet<String>()
+                    val vehicles = mutableListOf<LiveTransitVehicle>()
+                    for (elem in arr) {
+                        val obj = elem.asJsonObject
+                        val mode = mapGtfsMode(obj.get("mode")?.asStringOrNull() ?: "BUS")
+                        if (!mode.isTransit) continue
+                        val tripObj = obj.getAsJsonArray("trips")?.getOrNull(0)?.asJsonObject ?: continue
+                        val tripId = tripObj.get("tripId")?.asStringOrNull() ?: continue
+                        val routeShort = tripObj.get("routeShortName")?.asStringOrNull() ?: mode.label
+                        val fromObj = obj.getAsJsonObject("from") ?: continue
+                        val toObj = obj.getAsJsonObject("to") ?: continue
+                        val fromLat = fromObj.get("lat")?.asDoubleOrNull() ?: continue
+                        val fromLon = fromObj.get("lon")?.asDoubleOrNull() ?: continue
+                        val toLat = toObj.get("lat")?.asDoubleOrNull() ?: continue
+                        val toLon = toObj.get("lon")?.asDoubleOrNull() ?: continue
+                        val fromName = fromObj.get("name")?.asStringOrNull() ?: "Stop"
+                        val toName = toObj.get("name")?.asStringOrNull() ?: "Next Stop"
+                        val depEpoch = obj.get("departure")?.asStringOrNull()?.let { parseIsoEpoch(it) } ?: nowEpoch
+                        val arrEpoch = obj.get("arrival")?.asStringOrNull()?.let { parseIsoEpoch(it) } ?: (depEpoch + 120)
+                        val span = (arrEpoch - depEpoch).coerceAtLeast(1L).toDouble()
+                        val frac = ((nowEpoch - depEpoch) / span).coerceIn(0.0, 1.0)
+                        val curLat = fromLat + (toLat - fromLat) * frac
+                        val curLng = fromLon + (toLon - fromLon) * frac
+                        val distFromCenter = haversineMeters(center, LatLng(curLat, curLng))
+                        if (distFromCenter > radiusMeters * 1.4 || !seenTrips.add(tripId)) continue
+
+                        val dLonR = Math.toRadians(toLon - fromLon)
+                        val fLatR = Math.toRadians(fromLat)
+                        val tLatR = Math.toRadians(toLat)
+                        val yB = sin(dLonR) * cos(tLatR)
+                        val xB = cos(fLatR) * sin(tLatR) - sin(fLatR) * cos(tLatR) * cos(dLonR)
+                        val bearing = (((Math.toDegrees(atan2(yB, xB)) + 360.0) % 360.0)).toFloat()
+
+                        vehicles.add(
+                            LiveTransitVehicle(
+                                tripId = tripId,
+                                routeShortName = routeShort,
+                                mode = mode,
+                                fromStopName = fromName,
+                                toStopName = toName,
+                                currentPosition = LatLng(curLat, curLng),
+                                bearing = bearing,
+                                colorHex = obj.get("routeColor")?.asStringOrNull(),
+                                departureEpochSec = depEpoch,
+                                arrivalEpochSec = arrEpoch,
+                            ),
+                        )
+                    }
+                    vehicles.sortedBy { haversineMeters(center, it.currentPosition) }.take(30)
+                }
+            }
+
+        suspend fun getTripAsItinerary(
+            tripId: String,
+            walkOrigin: LatLng? = null,
+            boardAtPosition: LatLng? = null,
+        ): TransitItinerary? =
+            withContext(Dispatchers.IO) {
+                val encodedId = java.net.URLEncoder.encode(tripId, "UTF-8")
+                val url = "https://api.transitous.org/api/v1/trip?tripId=$encodedId"
+                val request = Request.Builder().url(url).header("User-Agent", "SpooferProAndroid/1.3").build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext null
+                    val body = response.body?.string() ?: return@withContext null
+                    val root = gson.fromJson(body, JsonObject::class.java) ?: return@withContext null
+                    val parsed = parseEdelweissItinerary("live-$tripId", "Catenary / Transitous Live", root) ?: return@withContext null
+                    val mainLeg = parsed.legs.firstOrNull { it.mode.isTransit } ?: parsed.legs.firstOrNull() ?: return@withContext null
+
+                    // Trim polyline so trip starts near current vehicle/board point if provided
+                    val trimmedLeg =
+                        if (boardAtPosition != null && mainLeg.polyline.size >= 4) {
+                            var closestIdx = 0
+                            var bestDist = Double.MAX_VALUE
+                            mainLeg.polyline.forEachIndexed { idx, pt ->
+                                val d = haversineMeters(boardAtPosition, pt)
+                                if (d < bestDist) {
+                                    bestDist = d
+                                    closestIdx = idx
+                                }
+                            }
+                            if (closestIdx in 1 until (mainLeg.polyline.lastIndex - 1)) {
+                                val sub = mainLeg.polyline.subList(closestIdx, mainLeg.polyline.size)
+                                mainLeg.copy(
+                                    polyline = sub,
+                                    boardingStop = mainLeg.boardingStop?.copy(location = sub.first()),
+                                    distanceMeters = computePolylineDistance(sub).toInt().coerceAtLeast(50),
+                                )
+                            } else {
+                                mainLeg
+                            }
+                        } else {
+                            mainLeg
+                        }
+
+                    val legsOut = mutableListOf<TransitLeg>()
+                    val firstBoard = trimmedLeg.boardingStop?.location ?: trimmedLeg.polyline.firstOrNull()
+                    if (walkOrigin != null && firstBoard != null && haversineMeters(walkOrigin, firstBoard) > 25.0) {
+                        val walkRoute = runCatching { directionsRepo.getRoute(walkOrigin, firstBoard, TransportMode.WALK) }.getOrNull()
+                        if (walkRoute != null && walkRoute.polyline.size >= 2) {
+                            legsOut.add(
+                                TransitLeg(
+                                    mode = TransitLegMode.WALK,
+                                    durationSeconds = walkRoute.durationSeconds,
+                                    distanceMeters = walkRoute.distanceMeters,
+                                    polyline = walkRoute.polyline,
+                                ),
+                            )
+                        }
+                    }
+                    legsOut.add(trimmedLeg)
+                    parsed.copy(
+                        legs = legsOut,
+                        distanceMeters = legsOut.sumOf { it.distanceMeters },
+                        durationSeconds = legsOut.sumOf { it.durationSeconds }.coerceAtLeast(60),
+                    )
                 }
             }
 

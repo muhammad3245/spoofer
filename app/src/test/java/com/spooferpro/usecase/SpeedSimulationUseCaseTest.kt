@@ -46,4 +46,34 @@ class SpeedSimulationUseCaseTest {
             assertEquals(dest.latitude, stepFinish.position.latitude, 0.0001)
             assertEquals(0.0, useCase.remainingDistance, 0.01)
         }
+
+    @Test
+    fun `stopAndGo pauses briefly at major intersection turn`() =
+        runTest {
+            val repo = mockk<DirectionsRepository>()
+            val a = LatLng(51.1000, -114.2000)
+            val corner = LatLng(51.1010, -114.2000)
+            val b = LatLng(51.1010, -114.1985)
+            coEvery { repo.getRoute(a, b, TransportMode.WALK) } returns
+                RouteInfo(polyline = listOf(a, corner, b), durationSeconds = 120, distanceMeters = 215)
+
+            val useCase = SpeedSimulationUseCase(repo)
+            useCase.initialize(a, b, TransportMode.WALK, stopAndGoEnabled = true)
+
+            var sawIntersectionPause = false
+            var arrived = false
+            for (i in 0 until 80) {
+                val res = useCase.tick(distanceThisTickMeters = 10f, deltaMs = 500L) ?: break
+                if (res.isPausedAtIntersection) {
+                    sawIntersectionPause = true
+                }
+                if (res.arrived) {
+                    arrived = true
+                    break
+                }
+            }
+
+            assertTrue("Expected brief crosswalk pause at 90 degree intersection", sawIntersectionPause)
+            assertTrue("Expected route to resume and finish cleanly", arrived)
+        }
 }

@@ -1,5 +1,8 @@
 package com.spooferpro.ui.screen
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsTransit
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Schedule
@@ -49,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -69,6 +74,22 @@ fun HistoryScreen(
     val entries by viewModel.historyEntries.collectAsState()
     val currentFilter by viewModel.currentFilter.collectAsState()
     var showClearDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val exportGpxLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
+            if (uri != null) {
+                runCatching {
+                    val gpxContent = viewModel.buildExportGpx()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(gpxContent.toByteArray(Charsets.UTF_8))
+                    }
+                }.onSuccess {
+                    Toast.makeText(context, "Exported GPX file", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Failed to export GPX", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
 
     Scaffold(
         topBar = {
@@ -80,6 +101,11 @@ fun HistoryScreen(
                     }
                 },
                 actions = {
+                    if (entries.isNotEmpty()) {
+                        IconButton(onClick = { exportGpxLauncher.launch("spooferpro-history.gpx") }) {
+                            Icon(Icons.Default.Download, contentDescription = "Export GPX")
+                        }
+                    }
                     AnimatedVisibility(
                         visible = entries.isNotEmpty(),
                         enter = fadeIn(),

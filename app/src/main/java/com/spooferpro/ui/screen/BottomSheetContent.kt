@@ -35,17 +35,21 @@ import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Train
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -73,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.PlaceSuggestion
 import com.spooferpro.data.RouteInfo
+import com.spooferpro.model.LiveTransitVehicle
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
 import com.spooferpro.model.TransitItinerary
@@ -135,6 +141,14 @@ fun BottomSheetContent(
     totalDistanceTraveled: Double = 0.0,
     currentHeading: Float = 0f,
     onSearchPlace: suspend (String) -> List<PlaceSuggestion> = { emptyList() },
+    onImportGpx: () -> Unit = {},
+    onOpenRoutines: () -> Unit = {},
+    liveVehicles: List<LiveTransitVehicle> = emptyList(),
+    showLiveVehicles: Boolean = false,
+    isLoadingLiveVehicles: Boolean = false,
+    onToggleLiveVehicles: () -> Unit = {},
+    onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
+    onSpoofItineraryNow: (TransitItinerary) -> Unit = {},
 ) {
     Column(
         modifier =
@@ -227,6 +241,8 @@ fun BottomSheetContent(
                         routeError = routeError,
                         loopRoute = loopRoute,
                         onLoopRouteChange = onLoopRouteChange,
+                        onImportGpx = onImportGpx,
+                        onOpenRoutines = onOpenRoutines,
                         isSpoofing = isSpoofing,
                     )
                 SpoofMode.TRANSIT ->
@@ -249,6 +265,13 @@ fun BottomSheetContent(
                         onSelectItinerary = onSelectTransitItinerary,
                         onRefresh = onRefreshTransit,
                         onOpenNearbyStops = onOpenNearbyStops,
+                        onOpenRoutines = onOpenRoutines,
+                        liveVehicles = liveVehicles,
+                        showLiveVehicles = showLiveVehicles,
+                        isLoadingLiveVehicles = isLoadingLiveVehicles,
+                        onToggleLiveVehicles = onToggleLiveVehicles,
+                        onBoardLiveVehicle = onBoardLiveVehicle,
+                        onSpoofNow = onSpoofItineraryNow,
                         isLoading = isLoadingTransit,
                         error = transitError,
                         speedMultiplier = transitMultiplier,
@@ -527,6 +550,8 @@ private fun DirectionsModePanel(
     routeError: String? = null,
     loopRoute: Boolean = false,
     onLoopRouteChange: (Boolean) -> Unit = {},
+    onImportGpx: () -> Unit = {},
+    onOpenRoutines: () -> Unit = {},
     isSpoofing: Boolean,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -605,6 +630,20 @@ private fun DirectionsModePanel(
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
             )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onImportGpx, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.UploadFile, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import GPX")
+            }
+            OutlinedButton(onClick = onOpenRoutines, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Route, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Routines")
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -752,6 +791,13 @@ private fun TransitModePanel(
     onSelectItinerary: (Int) -> Unit,
     onRefresh: () -> Unit,
     onOpenNearbyStops: () -> Unit,
+    onOpenRoutines: () -> Unit = {},
+    liveVehicles: List<LiveTransitVehicle> = emptyList(),
+    showLiveVehicles: Boolean = false,
+    isLoadingLiveVehicles: Boolean = false,
+    onToggleLiveVehicles: () -> Unit = {},
+    onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
+    onSpoofNow: (TransitItinerary) -> Unit = {},
     isLoading: Boolean,
     error: String?,
     speedMultiplier: Float,
@@ -790,6 +836,11 @@ private fun TransitModePanel(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onOpenRoutines) {
+                    Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Routines")
+                }
                 TextButton(onClick = onOpenNearbyStops) {
                     Icon(Icons.Default.Sensors, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -800,6 +851,66 @@ private fun TransitModePanel(
                     Spacer(Modifier.width(4.dp))
                     Text("Refresh")
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = showLiveVehicles,
+                onClick = onToggleLiveVehicles,
+                leadingIcon = { Icon(Icons.Default.DirectionsBus, null, Modifier.size(15.dp)) },
+                label = { Text("Live Catenary / Transitous Vehicles") },
+            )
+        }
+
+        if (showLiveVehicles) {
+            if (isLoadingLiveVehicles) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            } else if (liveVehicles.isEmpty()) {
+                Text(
+                    "No live transit vehicles moving nearby right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            } else {
+                liveVehicles.take(6).forEach { vehicle ->
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${vehicle.mode.label} ${vehicle.routeShortName}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "${vehicle.fromStopName} -> ${vehicle.toStopName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            FilledTonalButton(onClick = { onBoardLiveVehicle(vehicle) }) {
+                                Text("Board Now")
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
 
@@ -1053,6 +1164,7 @@ private fun TransitModePanel(
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text =
@@ -1063,11 +1175,24 @@ private fun TransitModePanel(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        Text(
-                            text = "${itinerary.transfers} transfer(s)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${itinerary.transfers} transfer(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    onSelectItinerary(idx)
+                                    onSpoofNow(itinerary)
+                                },
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Spoof Now")
+                            }
+                        }
                     }
 
                     if (isSelected) {
