@@ -67,6 +67,8 @@ class SpoofLocationSource
         fun enterSpoofMode() {
             isSpoofingActive = true
             stopRealRelay()
+            speedCollectionJob?.cancel()
+            speedCollectionJob = null
         }
 
         fun exitSpoofMode() {
@@ -81,7 +83,7 @@ class SpoofLocationSource
 
         fun startRealRelay() {
             stopRealRelay()
-            if (!realLocationProvider.hasLocationPermission()) return
+            if (isSpoofingActive || !realLocationProvider.hasLocationPermission()) return
             val currentScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main).also { scope = it }
             realRelayJob =
                 currentScope.launch {
@@ -95,7 +97,7 @@ class SpoofLocationSource
         }
 
         fun start() {
-            if (!realLocationProvider.hasLocationPermission()) return
+            if (isSpoofingActive || !realLocationProvider.hasLocationPermission()) return
             scope?.cancel()
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
             speedCollectionJob =

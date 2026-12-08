@@ -373,7 +373,17 @@ class MockLocationService : Service() {
             return false
         }
         _serviceError.value = null
+        spoofLocationSource.enterSpoofMode()
+        if (staticLat != 0.0 || staticLng != 0.0) {
+            mockLocationProvider.setMockLocation(staticLat, staticLng)
+            spoofLocationSource.pushSpoofedLocation(staticLat, staticLng)
+        }
         return true
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep foreground spoofing active when swiped from recents so real location never leaks
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun startSpoofingTicker() {

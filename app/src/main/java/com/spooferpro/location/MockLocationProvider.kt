@@ -217,6 +217,23 @@ class MockLocationProvider
                     )
                 fusedLocationClient.setMockLocation(fusedLoc)
             } catch (_: Exception) {
+                try {
+                    fusedLocationClient.setMockMode(true)
+                    val retryLoc =
+                        buildMockLocation(
+                            provider = LocationManager.GPS_PROVIDER,
+                            latitude = latitude,
+                            longitude = longitude,
+                            accuracy = accuracy,
+                            altitude = altitude,
+                            bearing = normalizedBearing,
+                            speed = speed,
+                            timeMs = now,
+                            elapsedNanos = elapsedNanos,
+                        )
+                    fusedLocationClient.setMockLocation(retryLoc)
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -263,7 +280,7 @@ class MockLocationProvider
         }
 
         companion object {
-            private const val DEFAULT_ACCURACY_M = 2.0f
+            private const val DEFAULT_ACCURACY_M = 1.5f
             private const val DEFAULT_ALTITUDE_M = 350.0
 
             fun normalizeBearing(bearing: Float): Float {

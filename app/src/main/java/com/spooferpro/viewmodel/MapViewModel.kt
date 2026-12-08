@@ -228,6 +228,12 @@ class MapViewModel
 
         fun loadInitialLocation(forceCenter: Boolean = false) {
             viewModelScope.launch {
+                if (MockLocationService.isActive.value) {
+                    MockLocationService.currentLocation.value?.let { spoofed ->
+                        _cameraPosition.value = spoofed
+                    }
+                    return@launch
+                }
                 spoofLocationSource.start()
                 val location = realLocationProvider.getLastLocation()
                 if (location != null) {
