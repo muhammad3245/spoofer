@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Train
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -153,6 +154,7 @@ fun BottomSheetContent(
     onToggleLiveVehicles: () -> Unit = {},
     onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
     onSpoofItineraryNow: (TransitItinerary) -> Unit = {},
+    onBoardTransitVehicle: () -> Unit = {},
 ) {
     Column(
         modifier =
@@ -276,6 +278,7 @@ fun BottomSheetContent(
                         onToggleLiveVehicles = onToggleLiveVehicles,
                         onBoardLiveVehicle = onBoardLiveVehicle,
                         onSpoofNow = onSpoofItineraryNow,
+                        onBoardTransitVehicle = onBoardTransitVehicle,
                         isLoading = isLoadingTransit,
                         error = transitError,
                         speedMultiplier = transitMultiplier,
@@ -804,6 +807,7 @@ private fun TransitModePanel(
     onToggleLiveVehicles: () -> Unit = {},
     onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
     onSpoofNow: (TransitItinerary) -> Unit = {},
+    onBoardTransitVehicle: () -> Unit = {},
     isLoading: Boolean,
     error: String?,
     speedMultiplier: Float,
@@ -979,23 +983,42 @@ private fun TransitModePanel(
                     if (playbackState.isWaitingForDeparture) {
                         Spacer(Modifier.height(4.dp))
                         val rem = playbackState.waitRemainingSeconds
-                        val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
-                        val depStr = playbackState.scheduledDepartureEpochSec?.let { formatEpochTime(it) }
-                        val delayTag =
-                            playbackState.delayMinutes?.let { d ->
-                                if (d > 0) " (+${d}m late)" else ""
-                            }.orEmpty()
                         val stopName = playbackState.nextStopName ?: "Stop / Terminal"
-                        Text(
-                            text =
-                                if (depStr != null) {
-                                    "Holding at $stopName • departs $depStr (in $waitText)$delayTag"
-                                } else {
-                                    "Holding at $stopName • departs in $waitText$delayTag"
-                                },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                        if (rem <= 0L) {
+                            Text(
+                                text = "Waiting at $stopName • Tap \"Start ${playbackState.currentLegMode.label}\" once you board",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
+                            val depStr = playbackState.scheduledDepartureEpochSec?.let { formatEpochTime(it) }
+                            val delayTag =
+                                playbackState.delayMinutes?.let { d ->
+                                    if (d > 0) " (+${d}m late)" else ""
+                                }.orEmpty()
+                            Text(
+                                text =
+                                    if (depStr != null) {
+                                        "Holding at $stopName • departs $depStr (in $waitText)$delayTag"
+                                    } else {
+                                        "Holding at $stopName • departs in $waitText$delayTag"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        if (playbackState.isAwaitingBoardTap) {
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = onBoardTransitVehicle,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Start ${playbackState.currentLegMode.label} Now")
+                            }
+                        }
                     } else {
                         playbackState.nextStopName?.let { next ->
                             Spacer(Modifier.height(4.dp))

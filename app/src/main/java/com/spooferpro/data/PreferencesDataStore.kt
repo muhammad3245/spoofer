@@ -27,6 +27,7 @@ class PreferencesDataStore
         val sidewalkSide: Flow<String> = dataStore.data.map { it[KEY_SIDEWALK_SIDE] ?: "RIGHT" }
         val sidewalkOffsetMeters: Flow<Float> = dataStore.data.map { it[KEY_SIDEWALK_OFFSET] ?: 3.8f }
         val stopAndGoEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_STOP_AND_GO] ?: true }
+        val realisticAccuracyEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_REALISTIC_ACCURACY] ?: true }
 
         suspend fun setGpsUpdateInterval(ms: Long) {
             dataStore.edit { it[KEY_GPS_INTERVAL] = ms }
@@ -64,6 +65,10 @@ class PreferencesDataStore
             dataStore.edit { it[KEY_STOP_AND_GO] = enabled }
         }
 
+        suspend fun setRealisticAccuracyEnabled(enabled: Boolean) {
+            dataStore.edit { it[KEY_REALISTIC_ACCURACY] = enabled }
+        }
+
         companion object {
             private val KEY_GPS_INTERVAL = longPreferencesKey("gps_interval")
             private val KEY_JITTER_ENABLED = booleanPreferencesKey("jitter_enabled")
@@ -74,5 +79,6 @@ class PreferencesDataStore
             private val KEY_SIDEWALK_SIDE = stringPreferencesKey("sidewalk_side")
             private val KEY_SIDEWALK_OFFSET = floatPreferencesKey("sidewalk_offset")
             private val KEY_STOP_AND_GO = booleanPreferencesKey("stop_and_go_enabled")
+            private val KEY_REALISTIC_ACCURACY = booleanPreferencesKey("realistic_accuracy_enabled")
         }
     }

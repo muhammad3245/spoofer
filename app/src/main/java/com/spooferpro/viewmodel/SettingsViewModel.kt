@@ -52,6 +52,10 @@ class SettingsViewModel
             prefs.stopAndGoEnabled
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+        val realisticAccuracyEnabled: StateFlow<Boolean> =
+            prefs.realisticAccuracyEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
         fun setGpsUpdateInterval(ms: Long) {
             viewModelScope.launch { prefs.setGpsUpdateInterval(ms) }
         }
@@ -86,5 +90,9 @@ class SettingsViewModel
 
         fun setStopAndGoEnabled(enabled: Boolean) {
             viewModelScope.launch { prefs.setStopAndGoEnabled(enabled) }
+        }
+
+        fun setRealisticAccuracyEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setRealisticAccuracyEnabled(enabled) }
         }
     }

@@ -239,6 +239,14 @@ class SpoofViewModel
             application.startService(intent)
         }
 
+        fun confirmBoardTransitVehicle() {
+            val intent =
+                Intent(application, MockLocationService::class.java).apply {
+                    action = MockLocationService.ACTION_BOARD_TRANSIT_VEHICLE
+                }
+            application.startService(intent)
+        }
+
         fun togglePause() {
             val intent =
                 Intent(application, MockLocationService::class.java).apply {

@@ -44,6 +44,8 @@ class TransitSimulationUseCase
         private var simClockEpochSec: Double = 0.0
         private var adaptedShiftSec: Long = 0L
         private var waitingForDepartureEpoch: Long? = null
+        private var awaitingManualBoard: Boolean = false
+        private var pendingTransferAdaptFromLeg: Int? = null
         private var pendingLiveDelaySec: Long = 0L
         private val adaptedDepartureByLeg = mutableMapOf<Int, Long>()
         private val adaptedDelayMinByLeg = mutableMapOf<Int, Int>()
@@ -103,6 +105,8 @@ class TransitSimulationUseCase
             timingMode = mode
             simClockEpochSec = currentEpochSec.toDouble()
             waitingForDepartureEpoch = null
+            awaitingManualBoard = false
+            pendingTransferAdaptFromLeg = null
             pendingLiveDelaySec = 0L
             adaptedDepartureByLeg.clear()
             adaptedDelayMinByLeg.clear()
@@ -148,17 +152,72 @@ class TransitSimulationUseCase
                 }
                 if (waitingForDepartureEpoch != null) {
                     waitingForDepartureEpoch = null
-                    dwellRemainingMs = 4_000L
+                    awaitingManualBoard = true
                 }
             } else {
                 adaptedShiftSec = 0L
                 val rawDep = adaptedDepartureByLeg[currentLegIdx] ?: rawDepartureEpoch(leg)
-                if (leg.mode.isTransit && currentPointIdx == 0 && progressInSegment == 0.0 &&
-                    rawDep != null && rawDep > simClockEpochSec.toLong()
-                ) {
-                    waitingForDepartureEpoch = rawDep
+                if (leg.mode.isTransit && currentPointIdx == 0 && progressInSegment == 0.0) {
+                    awaitingManualBoard = false
+                    if (rawDep != null && rawDep > simClockEpochSec.toLong()) {
+                        waitingForDepartureEpoch = rawDep
+                    }
                 }
             }
+        }
+
+        fun confirmBoardVehicle() {
+            val leg = legs.getOrNull(currentLegIdx) ?: return
+            awaitingManualBoard = false
+            waitingForDepartureEpoch = null
+            pendingLiveDelaySec = 0L
+            dwellRemainingMs = 1_500L
+            val rawDep = adaptedDepartureByLeg[currentLegIdx] ?: rawDepartureEpoch(leg)
+            if (rawDep != null) {
+                adaptedShiftSec = rawDep - simClockEpochSec.toLong()
+            }
+            if (legs.drop(currentLegIdx + 1).any { it.mode.isTransit }) {
+                pendingTransferAdaptFromLeg = currentLegIdx
+            }
+        }
+
+        fun consumeTransferAdaptRequest(): TransferAdaptRequest? {
+            val legIdx = pendingTransferAdaptFromLeg ?: return null
+            pendingTransferAdaptFromLeg = null
+            val currentLeg = legs.getOrNull(legIdx) ?: return null
+            val remainingLegs = legs.drop(legIdx + 1)
+            if (remainingLegs.none { it.mode.isTransit }) return null
+            val transferLoc = currentLeg.alightingStop?.location ?: currentLeg.polyline.lastOrNull() ?: return null
+            val finalDest = legs.lastOrNull()?.alightingStop?.location ?: legs.lastOrNull()?.polyline?.lastOrNull() ?: return null
+            val etaAtTransfer = simClockEpochSec.toLong() + computeEffectiveDurationSeconds(currentLeg)
+            return TransferAdaptRequest(
+                afterLegIndex = legIdx,
+                transferPoint = transferLoc,
+                finalDestination = finalDest,
+                estimatedArrivalEpochSec = etaAtTransfer,
+            )
+        }
+
+        fun replaceRemainingTransitLegs(
+            afterLegIndex: Int,
+            newTailLegs: List<TransitLeg>,
+        ) {
+            if (afterLegIndex != currentLegIdx || newTailLegs.isEmpty()) return
+            val kept = legs.take(afterLegIndex + 1)
+            val validTail = newTailLegs.filter { it.polyline.size >= 2 }
+            if (validTail.isEmpty()) return
+            legs = kept + validTail
+            legDistances = legs.map { computeDistance(it.polyline) }
+            totalRouteDistance = legDistances.sum()
+            adaptedDepartureByLeg.keys.filter { it > afterLegIndex }.forEach { adaptedDepartureByLeg.remove(it) }
+            adaptedDelayMinByLeg.keys.filter { it > afterLegIndex }.forEach { adaptedDelayMinByLeg.remove(it) }
+            itinerary =
+                itinerary?.copy(
+                    legs = legs,
+                    distanceMeters = legs.sumOf { it.distanceMeters },
+                    durationSeconds = legs.sumOf { it.durationSeconds },
+                    transfers = (legs.count { it.mode.isTransit } - 1).coerceAtLeast(0),
+                )
         }
 
         fun applyScheduleUpdate(
@@ -216,6 +275,8 @@ class TransitSimulationUseCase
             progressInSegment = 0.0
             dwellRemainingMs = 0L
             waitingForDepartureEpoch = null
+            awaitingManualBoard = false
+            pendingTransferAdaptFromLeg = null
             pendingLiveDelaySec = 0L
             stairPhase = StairPhase.NONE
             stairRemainingMs = 0L
@@ -283,7 +344,27 @@ class TransitSimulationUseCase
                 )
             }
 
-            // 2. Waiting at stop / terminal until scheduled departure (or live delay hold)
+            // 2. Manual Start-Bus/Train hold in Start Early mode
+            if (awaitingManualBoard) {
+                val altNow = groundAlt + currentVerticalOffsetMeters
+                return TransitTickResult(
+                    position = currentPos,
+                    bearing = lastBearing,
+                    speedMps = 0f,
+                    totalDistanceTraveled = distanceTraveled,
+                    remainingDistance = remainingDistance,
+                    arrived = false,
+                    playbackState =
+                        buildState(
+                            leg = leg,
+                            isDwelling = true,
+                            awaitingManualBoardOverride = true,
+                            altitudeMeters = altNow,
+                        ),
+                )
+            }
+
+            // 3. Waiting at stop / terminal until scheduled departure (or live delay hold)
             val activeWaitTarget = waitingForDepartureEpoch
             if (activeWaitTarget != null) {
                 val remWaitSec = activeWaitTarget - simClockEpochSec.toLong()
@@ -532,21 +613,24 @@ class TransitSimulationUseCase
 
             if (nextLeg.mode.isTransit) {
                 val rawDep = adaptedDepartureByLeg[nextLegIndex] ?: rawDepartureEpoch(nextLeg)
-                if (timingMode == TransitTimingMode.WAIT_FOR_SCHEDULE &&
-                    rawDep != null &&
-                    rawDep > simClockEpochSec.toLong()
-                ) {
+                if (timingMode == TransitTimingMode.START_EARLY_ADAPT) {
+                    if (rawDep != null) {
+                        adaptedShiftSec = (rawDep - simClockEpochSec.toLong()).coerceAtLeast(0L)
+                    }
+                    awaitingManualBoard = true
+                    waitingForDepartureEpoch = null
+                    dwellRemainingMs = 0L
+                } else if (rawDep != null && rawDep > simClockEpochSec.toLong()) {
+                    awaitingManualBoard = false
                     waitingForDepartureEpoch = rawDep
                     dwellRemainingMs = 6_000L
                 } else {
-                    if (timingMode == TransitTimingMode.START_EARLY_ADAPT && rawDep != null) {
-                        // Re-anchor following schedule legs smoothly to the moment the user reached this stop
-                        adaptedShiftSec = (rawDep - simClockEpochSec.toLong()).coerceAtLeast(0L)
-                    }
+                    awaitingManualBoard = false
                     waitingForDepartureEpoch = null
                     dwellRemainingMs = 8_000L
                 }
             } else {
+                awaitingManualBoard = false
                 waitingForDepartureEpoch = null
                 dwellRemainingMs = 0L
             }
@@ -648,6 +732,7 @@ class TransitSimulationUseCase
             isDwelling: Boolean,
             currentStopOverride: String? = null,
             waitRemainingSec: Long = 0L,
+            awaitingManualBoardOverride: Boolean = false,
             scheduledDepEpoch: Long? = null,
             stairPhaseOverride: StairPhase = StairPhase.NONE,
             altitudeMeters: Double = baseAltitudeMeters,
@@ -667,9 +752,10 @@ class TransitSimulationUseCase
                     ?.value
                     ?.name
 
+            val isWaitingAtStop = awaitingManualBoardOverride || waitRemainingSec > 0L
             val nextStop =
                 currentStopOverride
-                    ?: if (waitRemainingSec > 0L) {
+                    ?: if (isWaitingAtStop) {
                         leg.boardingStop?.name
                     } else {
                         null
@@ -699,7 +785,8 @@ class TransitSimulationUseCase
                 isRealTime = itinerary?.isRealTime == true || leg.isRealTime,
                 speedMultiplier = speedMultiplier,
                 timingMode = timingMode,
-                isWaitingForDeparture = waitRemainingSec > 0L,
+                isWaitingForDeparture = isWaitingAtStop,
+                isAwaitingBoardTap = awaitingManualBoardOverride || (leg.mode.isTransit && waitRemainingSec > 0L),
                 scheduledDepartureEpochSec = effectiveDepForUi,
                 waitRemainingSeconds = waitRemainingSec,
                 delayMinutes = adaptedDelayMinByLeg[currentLegIdx] ?: leg.delayMinutes,
@@ -744,4 +831,11 @@ data class WaitPollingTarget(
     val tripId: String?,
     val stopIdOrCode: String?,
     val lineShortName: String?,
+)
+
+data class TransferAdaptRequest(
+    val afterLegIndex: Int,
+    val transferPoint: LatLng,
+    val finalDestination: LatLng,
+    val estimatedArrivalEpochSec: Long,
 )

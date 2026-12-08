@@ -108,4 +108,31 @@ class SpeedSimulationUseCaseTest {
             assertTrue("Expected climbing slope/stair detection on uphill leg", sawUp)
             assertTrue("Expected descending slope/stair detection on downhill leg", sawDown)
         }
+
+    @Test
+    fun `driving accelerates smoothly and slows into 90 degree corners`() =
+        runTest {
+            val repo = mockk<DirectionsRepository>()
+            val a = LatLng(51.1000, -114.2000)
+            val corner = LatLng(51.1010, -114.2000)
+            val b = LatLng(51.1010, -114.1985)
+            coEvery { repo.getRoute(a, b, TransportMode.CAR) } returns
+                RouteInfo(polyline = listOf(a, corner, b), durationSeconds = 30, distanceMeters = 215)
+
+            val useCase = SpeedSimulationUseCase(repo)
+            useCase.initialize(a, b, TransportMode.CAR, stopAndGoEnabled = false)
+
+            val firstTick = useCase.tick(6f, 500L)!!
+            assertTrue("Expected gradual initial acceleration ramp (< 0.8x)", firstTick.speedScale < 0.8f)
+
+            var minCornerScale = 1.0f
+            for (i in 0 until 30) {
+                val res = useCase.tick(6f, 500L) ?: break
+                if (res.speedScale < minCornerScale) {
+                    minCornerScale = res.speedScale
+                }
+                if (res.arrived) break
+            }
+            assertTrue("Expected braking slowdown around 90-degree corner", minCornerScale <= 0.65f)
+        }
 }

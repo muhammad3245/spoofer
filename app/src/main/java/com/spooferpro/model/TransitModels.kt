@@ -94,6 +94,7 @@ data class TransitPlaybackState(
     val speedMultiplier: Float = 1f,
     val timingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE,
     val isWaitingForDeparture: Boolean = false,
+    val isAwaitingBoardTap: Boolean = false,
     val scheduledDepartureEpochSec: Long? = null,
     val waitRemainingSeconds: Long = 0L,
     val delayMinutes: Int? = null,

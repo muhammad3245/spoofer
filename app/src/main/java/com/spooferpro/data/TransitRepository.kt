@@ -44,6 +44,7 @@ class TransitRepository
         suspend fun getTransitRoutes(
             origin: LatLng,
             destination: LatLng,
+            departureEpochSec: Long? = null,
         ): List<TransitItinerary> =
             withContext(Dispatchers.IO) {
                 if (haversineMeters(origin, destination) < 20.0) {
@@ -57,18 +58,24 @@ class TransitRepository
                     val googleApiDeferred =
                         async {
                             if (apiKey.isNotBlank()) {
-                                runCatching { fetchGoogleDirectionsApiTransit(origin, destination, apiKey) }.getOrDefault(emptyList())
+                                runCatching {
+                                    fetchGoogleDirectionsApiTransit(origin, destination, apiKey, departureEpochSec)
+                                }.getOrDefault(emptyList())
                             } else {
                                 emptyList()
                             }
                         }
                     val googleWebDeferred =
                         async {
-                            runCatching { fetchGoogleMapsLiveTransit(origin, destination) }.getOrDefault(emptyList())
+                            if (departureEpochSec == null) {
+                                runCatching { fetchGoogleMapsLiveTransit(origin, destination) }.getOrDefault(emptyList())
+                            } else {
+                                emptyList()
+                            }
                         }
                     val edelweissDeferred =
                         async {
-                            runCatching { fetchCatenaryEdelweissTransit(origin, destination) }.getOrDefault(emptyList())
+                            runCatching { fetchCatenaryEdelweissTransit(origin, destination, departureEpochSec) }.getOrDefault(emptyList())
                         }
 
                     val googleApiRoutes = googleApiDeferred.await()
@@ -92,7 +99,7 @@ class TransitRepository
                     }
 
                     val transitousRoutes =
-                        runCatching { fetchTransitousTransit(origin, destination) }.getOrDefault(emptyList())
+                        runCatching { fetchTransitousTransit(origin, destination, departureEpochSec) }.getOrDefault(emptyList())
                     if (transitousRoutes.isNotEmpty()) {
                         return@coroutineScope transitousRoutes
                     }
@@ -105,12 +112,14 @@ class TransitRepository
             origin: LatLng,
             destination: LatLng,
             apiKey: String,
+            departureEpochSec: Long? = null,
         ): List<TransitItinerary> {
+            val depParam = departureEpochSec?.toString() ?: "now"
             val url =
                 "https://maps.googleapis.com/maps/api/directions/json" +
                     "?origin=${origin.latitude},${origin.longitude}" +
                     "&destination=${destination.latitude},${destination.longitude}" +
-                    "&mode=transit&departure_time=now&alternatives=true&key=$apiKey"
+                    "&mode=transit&departure_time=$depParam&alternatives=true&key=$apiKey"
             val request = Request.Builder().url(url).build()
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
@@ -552,14 +561,15 @@ class TransitRepository
         private fun fetchCatenaryEdelweissTransit(
             origin: LatLng,
             destination: LatLng,
+            departureEpochSec: Long? = null,
         ): List<TransitItinerary> {
-            val nowSec = System.currentTimeMillis() / 1000L
+            val depSec = departureEpochSec ?: (System.currentTimeMillis() / 1000L)
             val payload =
                 gson.toJson(
                     mapOf(
                         "from" to mapOf("lat" to origin.latitude, "lon" to origin.longitude),
                         "to" to mapOf("lat" to destination.latitude, "lon" to destination.longitude),
-                        "departure_unix_seconds" to nowSec,
+                        "departure_unix_seconds" to depSec,
                         "detailed_legs" to true,
                     ),
                 )
@@ -584,11 +594,16 @@ class TransitRepository
         private fun fetchTransitousTransit(
             origin: LatLng,
             destination: LatLng,
+            departureEpochSec: Long? = null,
         ): List<TransitItinerary> {
+            val timeQuery =
+                departureEpochSec?.let {
+                    "&time=" + java.net.URLEncoder.encode(Instant.ofEpochSecond(it).toString(), "UTF-8")
+                }.orEmpty()
             val url =
                 "https://api.transitous.org/api/v1/plan" +
                     "?fromPlace=${origin.latitude},${origin.longitude}" +
-                    "&toPlace=${destination.latitude},${destination.longitude}"
+                    "&toPlace=${destination.latitude},${destination.longitude}$timeQuery"
             val request =
                 Request.Builder()
                     .url(url)

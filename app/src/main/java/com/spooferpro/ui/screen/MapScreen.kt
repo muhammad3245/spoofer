@@ -551,6 +551,7 @@ fun MapScreen(
                         timingMode = transitTimingMode,
                     )
                 },
+                onBoardTransitVehicle = { spoofViewModel.confirmBoardTransitVehicle() },
             )
         },
     ) { _ ->
@@ -656,6 +657,52 @@ fun MapScreen(
                         isActive = isSpoofing,
                         isPaused = isPaused,
                     )
+                }
+
+                val activeTransitState = transitPlaybackState
+                if (isSpoofing && spoofMode == SpoofMode.TRANSIT && activeTransitState?.isAwaitingBoardTap == true) {
+                    Spacer(Modifier.height(8.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        colors =
+                            CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text =
+                                        "Waiting for ${activeTransitState.currentLegMode.label} " +
+                                            activeTransitState.currentLine.orEmpty(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                val waitDetail =
+                                    if (activeTransitState.waitRemainingSeconds > 0L) {
+                                        val w = activeTransitState.waitRemainingSeconds
+                                        val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
+                                        "${activeTransitState.nextStopName ?: "Stop"} • in $wStr"
+                                    } else {
+                                        "At ${activeTransitState.nextStopName ?: "Stop"} • Tap when aboard"
+                                    }
+                                Text(
+                                    text = waitDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(onClick = { spoofViewModel.confirmBoardTransitVehicle() }) {
+                                Text("Start ${activeTransitState.currentLegMode.label}")
+                            }
+                        }
+                    }
                 }
 
                 if (isSpoofing && hasReachedDestination) {

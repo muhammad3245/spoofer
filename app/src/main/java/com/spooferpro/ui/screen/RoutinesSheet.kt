@@ -1,5 +1,6 @@
 package com.spooferpro.ui.screen
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -102,6 +104,7 @@ fun RoutinesSheet(
         }
     var addStopText by remember { mutableStateOf("") }
     var addStopMode by remember { mutableStateOf("WALK") }
+    var addStopDwellSeconds by remember { mutableStateOf(15) }
     var enableSchedule by remember { mutableStateOf(false) }
     var showTimePickerFor by remember { mutableStateOf<SpoofRoutineEntity?>(null) }
     var pickDraftTime by remember { mutableStateOf(false) }
@@ -143,7 +146,19 @@ fun RoutinesSheet(
                     Spacer(Modifier.height(8.dp))
 
                     Text(
-                        text = "Stops (${draftStops.size}): ${draftStops.joinToString(" -> ") { it.name.substringBefore(",") }}",
+                        text =
+                            "Stops (${draftStops.size}): " +
+                                draftStops.joinToString(" -> ") { stop ->
+                                    val durTag =
+                                        if (stop.dwellSeconds >= 3600) {
+                                            " (${stop.dwellSeconds / 3600}h)"
+                                        } else if (stop.dwellSeconds >= 60) {
+                                            " (${stop.dwellSeconds / 60}m)"
+                                        } else {
+                                            ""
+                                        }
+                                    "${stop.name.substringBefore(",")} [${stop.transportMode}$durTag]"
+                                },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -160,6 +175,7 @@ fun RoutinesSheet(
                                     when (addStopMode) {
                                         "CAR" -> 45f
                                         "BIKE" -> 18f
+                                        "TRANSIT" -> 25f
                                         else -> 5f
                                     }
                                 draftStops.add(
@@ -169,7 +185,7 @@ fun RoutinesSheet(
                                         longitude = ll.longitude,
                                         transportMode = addStopMode,
                                         speedKmh = speed,
-                                        dwellSeconds = 12,
+                                        dwellSeconds = addStopDwellSeconds,
                                     ),
                                 )
                                 addStopText = ""
@@ -180,8 +196,12 @@ fun RoutinesSheet(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("WALK" to "Walk", "BIKE" to "Bike", "CAR" to "Drive").forEach { (m, lbl) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf("WALK" to "Walk", "BIKE" to "Bike", "CAR" to "Drive", "TRANSIT" to "Transit").forEach { (m, lbl) ->
                             FilterChip(
                                 selected = addStopMode == m,
                                 onClick = { addStopMode = m },
@@ -192,6 +212,30 @@ fun RoutinesSheet(
                             TextButton(onClick = { draftStops.clear() }) {
                                 Text("Clear")
                             }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Hold:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        listOf(
+                            15 to "15s",
+                            300 to "5m",
+                            1800 to "30m",
+                            3600 to "1h",
+                            10800 to "3h",
+                        ).forEach { (sec, lbl) ->
+                            FilterChip(
+                                selected = addStopDwellSeconds == sec,
+                                onClick = { addStopDwellSeconds = sec },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                            )
                         }
                     }
 

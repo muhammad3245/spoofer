@@ -188,6 +188,35 @@ class MockLocationService : Service() {
                     transitSimulationUseCase.updateTimingMode(parsed)
                 }
             }
+            ACTION_BOARD_TRANSIT_VEHICLE -> {
+                transitSimulationUseCase.confirmBoardVehicle()
+                updateNotification(staticLat, staticLng, force = true)
+                val adaptReq = transitSimulationUseCase.consumeTransferAdaptRequest()
+                if (adaptReq != null) {
+                    scope.launch(Dispatchers.IO) {
+                        val candidates =
+                            runCatching {
+                                transitRepo.getTransitRoutes(
+                                    origin = adaptReq.transferPoint,
+                                    destination = adaptReq.finalDestination,
+                                    departureEpochSec = adaptReq.estimatedArrivalEpochSec,
+                                )
+                            }.getOrDefault(emptyList())
+                        val nextMatch =
+                            candidates.firstOrNull { cand ->
+                                val firstTransit = cand.legs.firstOrNull { it.mode.isTransit }
+                                firstTransit != null &&
+                                    (
+                                        firstTransit.startEpochSec <= 0L ||
+                                            firstTransit.startEpochSec >= adaptReq.estimatedArrivalEpochSec - 30L
+                                    )
+                            } ?: candidates.firstOrNull()
+                        if (nextMatch != null && nextMatch.legs.isNotEmpty()) {
+                            transitSimulationUseCase.replaceRemainingTransitLegs(adaptReq.afterLegIndex, nextMatch.legs)
+                        }
+                    }
+                }
+            }
             ACTION_START_MOVEMENT -> {
                 initJob?.cancel()
                 activeRoutineStops = emptyList()
@@ -474,6 +503,7 @@ class MockLocationService : Service() {
                 var jitterEnabled = true
                 var jitterIntensity = 2f
                 var configuredIntervalMs = 500L
+                var realisticAccuracy = true
 
                 while (true) {
                     val nowMs = SystemClock.elapsedRealtime()
@@ -487,6 +517,7 @@ class MockLocationService : Service() {
                             jitterEnabled = prefsDataStore.jitterEnabled.first()
                             jitterIntensity = prefsDataStore.jitterIntensity.first()
                             configuredIntervalMs = prefsDataStore.gpsUpdateInterval.first()
+                            realisticAccuracy = prefsDataStore.realisticAccuracyEnabled.first()
                         }
                     }
 
@@ -504,7 +535,12 @@ class MockLocationService : Service() {
                             mockLocationProvider.setMockLocation(
                                 latitude = point.latitude,
                                 longitude = point.longitude,
-                                accuracy = if (jitterEnabled) 2.5f else 1.5f,
+                                accuracy =
+                                    if (!realisticAccuracy) {
+                                        if (jitterEnabled) 2.5f else 1.5f
+                                    } else {
+                                        sampleAccuracy(isIndoors = _hasReachedDestination.value)
+                                    },
                                 altitude = currentAltitudeMeters,
                             )
                             spoofLocationSource.pushSpoofedLocation(
@@ -597,7 +633,13 @@ class MockLocationService : Service() {
                                 _currentLocation.value = point
                                 val dwellSec = ((routineDwellRemainingMs + 999L) / 1000L).coerceAtLeast(0L)
                                 val stopName = activeRoutineStops.getOrNull(activeRoutineIndex + 1)?.name ?: "Stop"
-                                subtitleOverride = "Stop $stopName (${dwellSec}s)"
+                                val dwellText =
+                                    when {
+                                        dwellSec >= 3600L -> "${dwellSec / 3600L}h ${(dwellSec % 3600L) / 60L}m"
+                                        dwellSec >= 60L -> "${dwellSec / 60L}m ${dwellSec % 60L}s"
+                                        else -> "${dwellSec}s"
+                                    }
+                                subtitleOverride = "Stop $stopName ($dwellText)"
                                 if (routineDwellRemainingMs == 0L && !routineTransitioning) {
                                     routineTransitioning = true
                                     val nextLegIdx = activeRoutineIndex + 1
@@ -610,7 +652,7 @@ class MockLocationService : Service() {
                                 val metersPerTick = speedVariation * (deltaMs / 1000f)
                                 val result = speedSimulationUseCase.tick(metersPerTick, deltaMs)
                                 if (result != null) {
-                                    val reportedSpeed = if (result.isPausedAtIntersection) 0f else speedVariation
+                                    val reportedSpeed = if (result.isPausedAtIntersection) 0f else speedVariation * result.speedScale
                                     val pos =
                                         if (jitterEnabled) {
                                             val microRadius = (jitterIntensity * 0.25f).coerceAtMost(0.35f)
@@ -623,6 +665,12 @@ class MockLocationService : Service() {
                                     mockLocationProvider.setMockLocation(
                                         latitude = pos.latitude,
                                         longitude = pos.longitude,
+                                        accuracy =
+                                            if (realisticAccuracy) {
+                                                sampleAccuracy()
+                                            } else {
+                                                1.5f
+                                            },
                                         altitude = currentAltitudeMeters,
                                         bearing = smoothedBearing,
                                         speed = reportedSpeed,
@@ -643,6 +691,8 @@ class MockLocationService : Service() {
                                     _remainingDistance.value = speedSimulationUseCase.remainingDistance
                                     if (result.stairPhase != StairPhase.NONE) {
                                         subtitleOverride = "${result.stairPhase.label} (${String.format("%.0f", currentAltitudeMeters)}m)"
+                                    } else if (result.isRedLightPause) {
+                                        subtitleOverride = "Red Light Pause"
                                     } else if (result.isPausedAtIntersection) {
                                         subtitleOverride = "Crosswalk / Traffic Pause"
                                     }
@@ -708,9 +758,20 @@ class MockLocationService : Service() {
                                         } else {
                                             lerpBearing(_currentHeading.value, tickResult.bearing, 0.35f)
                                         }
+                                    val transitAcc =
+                                        if (realisticAccuracy) {
+                                            sampleAccuracy(
+                                                isSubwayUnderground =
+                                                    tickResult.playbackState.currentLegMode == TransitLegMode.SUBWAY &&
+                                                        tickResult.playbackState.verticalOffsetMeters < -2.0,
+                                            )
+                                        } else {
+                                            1.5f
+                                        }
                                     mockLocationProvider.setMockLocation(
                                         latitude = pos.latitude,
                                         longitude = pos.longitude,
+                                        accuracy = transitAcc,
                                         altitude = currentAltitudeMeters,
                                         bearing = smoothedBearing,
                                         speed = tickResult.speedMps,
@@ -755,9 +816,16 @@ class MockLocationService : Service() {
                                     }
 
                                     if (tickResult.arrived) {
-                                        if (loopRoute) {
+                                        val nextDestIdx = activeRoutineIndex + 1
+                                        if (activeRoutineStops.isNotEmpty() && nextDestIdx + 1 < activeRoutineStops.size) {
+                                            val dwellSec = activeRoutineStops[nextDestIdx].dwellSeconds.coerceAtLeast(3)
+                                            spoofMode = SpoofMode.DIRECTIONS
+                                            routineDwellRemainingMs = dwellSec * 1000L
+                                            routineTransitioning = false
+                                        } else if (loopRoute) {
                                             transitSimulationUseCase.reverseAndRestart()
                                         } else {
+                                            activeRoutineStops = emptyList()
                                             transitionToArrivalStaticHold(tickResult.position)
                                         }
                                     }
@@ -800,6 +868,37 @@ class MockLocationService : Service() {
         if (legIndex + 1 >= activeRoutineStops.size) return
         val fromStop = activeRoutineStops[legIndex]
         val toStop = activeRoutineStops[legIndex + 1]
+        val fromLatLng = LatLng(fromStop.latitude, fromStop.longitude)
+        val toLatLng = LatLng(toStop.latitude, toStop.longitude)
+
+        if (toStop.transportMode == "TRANSIT") {
+            val transitRoutes = runCatching { transitRepo.getTransitRoutes(fromLatLng, toLatLng) }.getOrDefault(emptyList())
+            val itinerary = transitRoutes.firstOrNull()
+            if (itinerary != null) {
+                logHistoryEnd()
+                activeRoutineIndex = legIndex
+                routineDwellRemainingMs = 0L
+                routineTransitioning = false
+                spoofMode = SpoofMode.TRANSIT
+                transitMultiplier = 1f
+                loopRoute = false
+                staticLat = fromStop.latitude
+                staticLng = fromStop.longitude
+                destLat = toStop.latitude
+                destLng = toStop.longitude
+                activeLabel = "${toStop.name} (Leg ${legIndex + 1}/${activeRoutineStops.size - 1})"
+                transitSimulationUseCase.initialize(
+                    selectedItinerary = itinerary,
+                    multiplier = 1f,
+                    mode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+                    defaultAltitudeMeters = currentAltitudeMeters,
+                )
+                _remainingDistance.value = transitSimulationUseCase.remainingDistance
+                startSpoofingTicker()
+                return
+            }
+        }
+
         val mode =
             TransportMode.entries.firstOrNull { it.name == toStop.transportMode }
                 ?: TransportMode.WALK
@@ -807,8 +906,8 @@ class MockLocationService : Service() {
         val stopAndGo = runCatching { prefsDataStore.stopAndGoEnabled.first() }.getOrDefault(false)
         try {
             speedSimulationUseCase.initialize(
-                origin = LatLng(fromStop.latitude, fromStop.longitude),
-                destination = LatLng(toStop.latitude, toStop.longitude),
+                origin = fromLatLng,
+                destination = toLatLng,
                 transportMode = mode,
                 stopAndGoEnabled = stopAndGo,
             )
@@ -1139,6 +1238,28 @@ class MockLocationService : Service() {
             )
         }
 
+        val transitPlayback = _transitState.value
+        if (spoofMode == SpoofMode.TRANSIT && transitPlayback?.isAwaitingBoardTap == true) {
+            val boardIntent =
+                Intent(this, MockLocationService::class.java).apply {
+                    action = ACTION_BOARD_TRANSIT_VEHICLE
+                }
+            val boardPendingIntent =
+                PendingIntent.getService(
+                    this,
+                    5,
+                    boardIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Start ${transitPlayback.currentLegMode.label}",
+                    boardPendingIntent,
+                ).build(),
+            )
+        }
+
         if (spoofMode != SpoofMode.STATIC) {
             builder.addAction(
                 Notification.Action.Builder(
@@ -1191,6 +1312,10 @@ class MockLocationService : Service() {
                 listOfNotNull(state.currentLegMode.label, state.currentLine).joinToString(" ")
             }
         if (state.isWaitingForDeparture) {
+            val stopPart = state.nextStopName ?: "Stop / Terminal"
+            if (state.waitRemainingSeconds <= 0L) {
+                return "Waiting for $legDesc • $stopPart (Tap Start ${state.currentLegMode.label})"
+            }
             val waitSec = state.waitRemainingSeconds
             val waitStr =
                 if (waitSec >= 60L) {
@@ -1202,11 +1327,21 @@ class MockLocationService : Service() {
                 state.delayMinutes?.let { d ->
                     if (d > 0) " (+${d}m)" else ""
                 }.orEmpty()
-            val stopPart = state.nextStopName ?: "Terminal"
             return "Waiting at $stopPart • $legDesc in $waitStr$delayTag"
         }
         val status = if (state.isDwellingAtStop) "Boarding / Stop" else state.nextStopName
         return listOfNotNull(legDesc, status).joinToString(" • ")
+    }
+
+    private fun sampleAccuracy(
+        isIndoors: Boolean = false,
+        isSubwayUnderground: Boolean = false,
+    ): Float {
+        return when {
+            isSubwayUnderground -> Random.nextDouble(32.0, 56.0).toFloat()
+            isIndoors -> Random.nextDouble(9.5, 21.0).toFloat()
+            else -> Random.nextDouble(2.8, 6.8).toFloat()
+        }
     }
 
     private fun lerpBearing(
@@ -1273,6 +1408,7 @@ class MockLocationService : Service() {
         const val ACTION_START_TRANSIT = "com.spooferpro.action.START_TRANSIT"
         const val ACTION_UPDATE_TRANSIT_SPEED = "com.spooferpro.action.UPDATE_TRANSIT_SPEED"
         const val ACTION_UPDATE_TRANSIT_TIMING_MODE = "com.spooferpro.action.UPDATE_TRANSIT_TIMING_MODE"
+        const val ACTION_BOARD_TRANSIT_VEHICLE = "com.spooferpro.action.BOARD_TRANSIT_VEHICLE"
         const val ACTION_TOGGLE_PAUSE = "com.spooferpro.action.TOGGLE_PAUSE"
         const val ACTION_CONFIRM_KEEP_SPOOFING = "com.spooferpro.action.CONFIRM_KEEP_SPOOFING"
         const val ACTION_START_CUSTOM_POLYLINE = "com.spooferpro.action.START_CUSTOM_POLYLINE"
