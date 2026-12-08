@@ -283,8 +283,8 @@ private fun OsmMapContainer(
                 setTileSource(TileSourceFactory.MAPNIK)
                 setMultiTouchControls(true)
                 zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
-                controller.setZoom(15.0)
-                controller.setCenter(GeoPoint(51.0447, -114.0719))
+                controller.setZoom(2.5)
+                controller.setCenter(GeoPoint(20.0, 0.0))
             }
         }
 

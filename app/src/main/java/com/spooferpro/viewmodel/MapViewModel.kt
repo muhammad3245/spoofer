@@ -6,6 +6,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.GeocodingRepository
 import com.spooferpro.data.PlaceSuggestion
 import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.data.repository.HistoryRepository
 import com.spooferpro.location.RealLocationProvider
 import com.spooferpro.location.SpoofLocationSource
 import com.spooferpro.model.SpeedMode
@@ -35,6 +36,7 @@ class MapViewModel
         val spoofLocationSource: SpoofLocationSource,
         private val geocodingRepo: GeocodingRepository,
         private val prefsDataStore: PreferencesDataStore,
+        private val historyRepo: HistoryRepository,
     ) : ViewModel() {
         private var originReverseJob: Job? = null
         private var targetReverseJob: Job? = null
@@ -255,13 +257,16 @@ class MapViewModel
                         setTarget(latLng)
                     }
                 } else if (_cameraPosition.value == null) {
-                    val fallback = LatLng(DEFAULT_LAT, DEFAULT_LNG)
-                    _cameraPosition.value = fallback
-                    if (_originLatLng.value == null) {
-                        setOrigin(fallback)
-                    }
-                    if (_targetLatLng.value == null && _selectedMode.value == SpoofMode.STATIC) {
-                        setTarget(fallback)
+                    val lastSession = runCatching { historyRepo.getAll().first().firstOrNull() }.getOrNull()
+                    if (lastSession != null) {
+                        val lastPos = LatLng(lastSession.targetLatitude, lastSession.targetLongitude)
+                        _cameraPosition.value = lastPos
+                        if (_originLatLng.value == null) {
+                            setOrigin(lastPos, lastSession.destinationName)
+                        }
+                        if (_targetLatLng.value == null && _selectedMode.value == SpoofMode.STATIC) {
+                            setTarget(lastPos, lastSession.destinationName)
+                        }
                     }
                 }
             }
@@ -291,11 +296,5 @@ class MapViewModel
                     }
                     _isResolvingTargetAddress.value = false
                 }
-        }
-
-        companion object {
-            // Neutral default when GPS permission is denied or unavailable on emulator
-            private const val DEFAULT_LAT = 51.0447
-            private const val DEFAULT_LNG = -114.0719
         }
     }

@@ -139,7 +139,7 @@ fun RoutinesSheet(
                         value = routineName,
                         onValueChange = { routineName = it },
                         label = { Text("Routine Name") },
-                        placeholder = { Text("e.g. School -> Brentwood -> Home") },
+                        placeholder = { Text("e.g. Home -> Station -> Office") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
