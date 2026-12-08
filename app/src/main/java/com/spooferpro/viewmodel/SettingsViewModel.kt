@@ -56,6 +56,10 @@ class SettingsViewModel
             prefs.realisticAccuracyEnabled
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+        val lowBatteryGuardEnabled: StateFlow<Boolean> =
+            prefs.lowBatteryGuardEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
         fun setGpsUpdateInterval(ms: Long) {
             viewModelScope.launch { prefs.setGpsUpdateInterval(ms) }
         }
@@ -94,5 +98,9 @@ class SettingsViewModel
 
         fun setRealisticAccuracyEnabled(enabled: Boolean) {
             viewModelScope.launch { prefs.setRealisticAccuracyEnabled(enabled) }
+        }
+
+        fun setLowBatteryGuardEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setLowBatteryGuardEnabled(enabled) }
         }
     }

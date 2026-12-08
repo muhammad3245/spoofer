@@ -43,6 +43,7 @@ class TransitSimulationUseCase
         private var timingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE
         private var simClockEpochSec: Double = 0.0
         private var adaptedShiftSec: Long = 0L
+        private var holdingAtOriginUntilEpoch: Long? = null
         private var waitingForDepartureEpoch: Long? = null
         private var awaitingManualBoard: Boolean = false
         private var pendingTransferAdaptFromLeg: Int? = null
@@ -58,6 +59,7 @@ class TransitSimulationUseCase
         private var stairStartOffsetMeters: Double = 0.0
         private var stairTargetOffsetMeters: Double = 0.0
         private var stepPhaseRad: Double = 0.0
+        private var walkWavePhaseRad: Double = 0.0
 
         val totalDistance: Double get() = totalRouteDistance
         val remainingDistance: Double get() = (totalRouteDistance - distanceTraveled).coerceAtLeast(0.0)
@@ -104,6 +106,7 @@ class TransitSimulationUseCase
             speedMultiplier = multiplier.coerceIn(1f, 20f)
             timingMode = mode
             simClockEpochSec = currentEpochSec.toDouble()
+            holdingAtOriginUntilEpoch = null
             waitingForDepartureEpoch = null
             awaitingManualBoard = false
             pendingTransferAdaptFromLeg = null
@@ -121,6 +124,7 @@ class TransitSimulationUseCase
             stairStartOffsetMeters = 0.0
             stairTargetOffsetMeters = 0.0
             stepPhaseRad = 0.0
+            walkWavePhaseRad = 0.0
 
             val firstSched = legs.firstOrNull()?.let { rawDepartureEpoch(it) } ?: selectedItinerary.startEpochSec
             adaptedShiftSec =
@@ -130,9 +134,29 @@ class TransitSimulationUseCase
                     0L
                 }
 
-            legs.firstOrNull()?.let { firstLeg ->
-                if (firstLeg.mode.isTransit) {
-                    prepareLegEntry(previousLeg = null, nextLegIndex = 0)
+            if (mode == TransitTimingMode.WAIT_AT_ORIGIN_UNTIL_LEAVE) {
+                val firstTransitIdx = legs.indexOfFirst { it.mode.isTransit }
+                val walkBeforeFirstTransitSec =
+                    if (firstTransitIdx > 0) {
+                        legs.take(firstTransitIdx).sumOf { it.durationSeconds.coerceAtLeast(30) }.toLong()
+                    } else {
+                        0L
+                    }
+                val firstTransitDep =
+                    legs.getOrNull(firstTransitIdx)?.let { rawDepartureEpoch(it) }
+                val leaveTarget =
+                    selectedItinerary.startEpochSec.takeIf { it > 0L }
+                        ?: firstTransitDep?.let { it - walkBeforeFirstTransitSec - 60L }
+                if (leaveTarget != null && leaveTarget > currentEpochSec) {
+                    holdingAtOriginUntilEpoch = leaveTarget
+                }
+            }
+
+            if (holdingAtOriginUntilEpoch == null) {
+                legs.firstOrNull()?.let { firstLeg ->
+                    if (firstLeg.mode.isTransit) {
+                        prepareLegEntry(previousLeg = null, nextLegIndex = 0)
+                    }
                 }
             }
         }
@@ -144,6 +168,9 @@ class TransitSimulationUseCase
         fun updateTimingMode(newMode: TransitTimingMode) {
             if (timingMode == newMode) return
             timingMode = newMode
+            if (newMode != TransitTimingMode.WAIT_AT_ORIGIN_UNTIL_LEAVE) {
+                holdingAtOriginUntilEpoch = null
+            }
             val leg = legs.getOrNull(currentLegIdx) ?: return
             if (newMode == TransitTimingMode.START_EARLY_ADAPT) {
                 val rawDep = adaptedDepartureByLeg[currentLegIdx] ?: rawDepartureEpoch(leg)
@@ -167,6 +194,10 @@ class TransitSimulationUseCase
         }
 
         fun confirmBoardVehicle() {
+            if (holdingAtOriginUntilEpoch != null) {
+                holdingAtOriginUntilEpoch = null
+                return
+            }
             val leg = legs.getOrNull(currentLegIdx) ?: return
             awaitingManualBoard = false
             waitingForDepartureEpoch = null
@@ -290,12 +321,44 @@ class TransitSimulationUseCase
             val simDeltaMs = (deltaMs * speedMultiplier).toLong().coerceAtLeast(deltaMs)
             simClockEpochSec += (simDeltaMs / 1000.0)
             stepPhaseRad += (simDeltaMs / 1000.0) * 5.6
+            walkWavePhaseRad += (simDeltaMs / 1000.0) * 0.42
 
             val leg = legs[currentLegIdx]
             val pts = leg.polyline
             if (pts.size < 2) {
                 advanceToNextLeg(leg)
                 return tick(deltaMs)
+            }
+
+            // 0. Optional pre-walk hold at origin until itinerary leave time
+            val originHoldTarget = holdingAtOriginUntilEpoch
+            if (originHoldTarget != null) {
+                val remHoldSec = originHoldTarget - simClockEpochSec.toLong()
+                if (remHoldSec > 0L) {
+                    val startAlt = sampleElevation(leg, 0, 0.0)
+                    return TransitTickResult(
+                        position = pts.first(),
+                        bearing = lastBearing,
+                        speedMps = 0f,
+                        totalDistanceTraveled = distanceTraveled,
+                        remainingDistance = remainingDistance,
+                        arrived = false,
+                        playbackState =
+                            buildState(
+                                leg = leg,
+                                isDwelling = true,
+                                waitRemainingSec = remHoldSec,
+                                isHoldingAtOriginOverride = true,
+                                scheduledDepEpoch = originHoldTarget,
+                                altitudeMeters = startAlt,
+                            ),
+                    )
+                } else {
+                    holdingAtOriginUntilEpoch = null
+                    if (leg.mode.isTransit) {
+                        prepareLegEntry(previousLeg = null, nextLegIndex = currentLegIdx)
+                    }
+                }
             }
 
             val currentPos =
@@ -442,7 +505,8 @@ class TransitSimulationUseCase
             val (slopeScale, walkSlopePhase) = walkSlopeInfo(leg, currentPointIdx)
             val baseSpeedMps =
                 if (leg.mode == TransitLegMode.WALK) {
-                    (legDist / legDurSec).coerceIn(1.1, 1.8) * slopeScale
+                    val paceWave = 1.0 + 0.09 * sin(walkWavePhaseRad) + 0.04 * sin(walkWavePhaseRad * 2.3)
+                    (legDist / legDurSec).coerceIn(1.1, 1.8) * slopeScale * paceWave
                 } else {
                     (legDist / legDurSec).coerceIn(4.0, 35.0)
                 }
@@ -733,6 +797,7 @@ class TransitSimulationUseCase
             currentStopOverride: String? = null,
             waitRemainingSec: Long = 0L,
             awaitingManualBoardOverride: Boolean = false,
+            isHoldingAtOriginOverride: Boolean = false,
             scheduledDepEpoch: Long? = null,
             stairPhaseOverride: StairPhase = StairPhase.NONE,
             altitudeMeters: Double = baseAltitudeMeters,
@@ -752,14 +817,15 @@ class TransitSimulationUseCase
                     ?.value
                     ?.name
 
-            val isWaitingAtStop = awaitingManualBoardOverride || waitRemainingSec > 0L
+            val isWaitingAtStop = awaitingManualBoardOverride || (!isHoldingAtOriginOverride && waitRemainingSec > 0L)
             val nextStop =
                 currentStopOverride
-                    ?: if (isWaitingAtStop) {
+                    ?: if (isHoldingAtOriginOverride) {
+                        legs.firstOrNull { it.mode.isTransit }?.boardingStop?.name ?: "Origin"
+                    } else if (isWaitingAtStop) {
                         leg.boardingStop?.name
                     } else {
-                        null
-                            ?: upcomingIntermediate
+                        upcomingIntermediate
                             ?: leg.alightingStop?.name
                             ?: leg.headsign
                             ?: if (leg.mode == TransitLegMode.WALK) "Next stop / Destination" else null
@@ -785,8 +851,13 @@ class TransitSimulationUseCase
                 isRealTime = itinerary?.isRealTime == true || leg.isRealTime,
                 speedMultiplier = speedMultiplier,
                 timingMode = timingMode,
+                isHoldingAtOrigin = isHoldingAtOriginOverride,
                 isWaitingForDeparture = isWaitingAtStop,
-                isAwaitingBoardTap = awaitingManualBoardOverride || (leg.mode.isTransit && waitRemainingSec > 0L),
+                isAwaitingBoardTap =
+                    isHoldingAtOriginOverride ||
+                        awaitingManualBoardOverride ||
+                        (leg.mode.isTransit && waitRemainingSec > 0L),
+                leaveOriginEpochSec = holdingAtOriginUntilEpoch,
                 scheduledDepartureEpochSec = effectiveDepForUi,
                 waitRemainingSeconds = waitRemainingSec,
                 delayMinutes = adaptedDelayMinByLeg[currentLegIdx] ?: leg.delayMinutes,

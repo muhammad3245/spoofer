@@ -9,6 +9,7 @@ import com.spooferpro.data.PreferencesDataStore
 import com.spooferpro.data.repository.HistoryRepository
 import com.spooferpro.location.RealLocationProvider
 import com.spooferpro.location.SpoofLocationSource
+import com.spooferpro.model.PinnedPlace
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
 import com.spooferpro.model.TransitTimingMode
@@ -17,9 +18,11 @@ import com.spooferpro.service.MockLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -88,6 +91,17 @@ class MapViewModel
 
         private val _transitTimingMode = MutableStateFlow(TransitTimingMode.WAIT_FOR_SCHEDULE)
         val transitTimingMode: StateFlow<TransitTimingMode> = _transitTimingMode.asStateFlow()
+
+        private val _arriveByEpochSec = MutableStateFlow<Long?>(null)
+        val arriveByEpochSec: StateFlow<Long?> = _arriveByEpochSec.asStateFlow()
+
+        val homePlace: StateFlow<PinnedPlace?> =
+            prefsDataStore.homePlace
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+        val workPlace: StateFlow<PinnedPlace?> =
+            prefsDataStore.workPlace
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
         private val _loopRoute = MutableStateFlow(false)
         val loopRoute: StateFlow<Boolean> = _loopRoute.asStateFlow()
@@ -210,6 +224,28 @@ class MapViewModel
 
         fun setTransitTimingMode(mode: TransitTimingMode) {
             _transitTimingMode.value = mode
+        }
+
+        fun setArriveByEpochSec(epochSec: Long?) {
+            _arriveByEpochSec.value = epochSec
+        }
+
+        fun pinHome(
+            latLng: LatLng,
+            label: String,
+        ) {
+            viewModelScope.launch {
+                prefsDataStore.setHomePlace(label.ifBlank { "Home" }, latLng.latitude, latLng.longitude)
+            }
+        }
+
+        fun pinWork(
+            latLng: LatLng,
+            label: String,
+        ) {
+            viewModelScope.launch {
+                prefsDataStore.setWorkPlace(label.ifBlank { "School / Work" }, latLng.latitude, latLng.longitude)
+            }
         }
 
         fun setLoopRoute(enabled: Boolean) {

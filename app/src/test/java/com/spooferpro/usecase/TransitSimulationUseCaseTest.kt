@@ -380,4 +380,71 @@ class TransitSimulationUseCaseTest {
         }
         assertTrue("Expected tapping Start Bus to begin riding immediately", movedAfterTap)
     }
+
+    @Test
+    fun `wait at origin holds at start before walking out for future departure`() {
+        val walkStart = LatLng(51.0450, -114.0700)
+        val stopBoard = LatLng(51.0455, -114.0700)
+        val endStop = LatLng(51.0550, -114.0700)
+
+        val nowEpoch = 4_000_000L
+        val futureLeave = nowEpoch + 60L
+        val futureBusDep = nowEpoch + 120L
+
+        val itinerary =
+            TransitItinerary(
+                id = "origin-hold",
+                source = "Transitous",
+                durationSeconds = 200,
+                distanceMeters = 1200,
+                transfers = 0,
+                startEpochSec = futureLeave,
+                endEpochSec = futureBusDep + 120L,
+                legs =
+                    listOf(
+                        TransitLeg(
+                            mode = TransitLegMode.WALK,
+                            durationSeconds = 40,
+                            distanceMeters = 55,
+                            startEpochSec = futureLeave,
+                            endEpochSec = futureBusDep,
+                            polyline = listOf(walkStart, stopBoard),
+                        ),
+                        TransitLeg(
+                            mode = TransitLegMode.BUS,
+                            lineShortName = "20",
+                            durationSeconds = 120,
+                            distanceMeters = 1100,
+                            startEpochSec = futureBusDep,
+                            endEpochSec = futureBusDep + 120L,
+                            boardingStop = TransitStop("Origin Stop", "S1", stopBoard, departureEpochSec = futureBusDep),
+                            alightingStop = TransitStop("End Stop", "E1", endStop),
+                            polyline = listOf(stopBoard, endStop),
+                        ),
+                    ),
+            )
+
+        val sim = TransitSimulationUseCase()
+        sim.initialize(
+            selectedItinerary = itinerary,
+            multiplier = 1f,
+            mode = TransitTimingMode.WAIT_AT_ORIGIN_UNTIL_LEAVE,
+            currentEpochSec = nowEpoch,
+        )
+
+        val holdTick = sim.tick(1000L)!!
+        assertTrue("Expected holding at origin before future leave time", holdTick.playbackState.isHoldingAtOrigin)
+        assertEquals(0f, holdTick.speedMps, 0.001f)
+        assertEquals(walkStart.latitude, holdTick.position.latitude, 0.00001)
+
+        var beganWalkingAtLeaveTime = false
+        for (sec in 0 until 80) {
+            val res = sim.tick(1000L) ?: break
+            if (!res.playbackState.isHoldingAtOrigin && res.playbackState.currentLegMode == TransitLegMode.WALK && res.speedMps > 0.5f) {
+                beganWalkingAtLeaveTime = true
+                break
+            }
+        }
+        assertTrue("Expected walk to start automatically once leave time elapsed", beganWalkingAtLeaveTime)
+    }
 }

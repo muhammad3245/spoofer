@@ -33,23 +33,28 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsTransit
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Train
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Work
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -67,7 +72,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +103,7 @@ import com.spooferpro.ui.component.LocationInputField
 import com.spooferpro.ui.component.SpeedSlider
 import com.spooferpro.viewmodel.MapPinTarget
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -155,6 +167,10 @@ fun BottomSheetContent(
     onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
     onSpoofItineraryNow: (TransitItinerary) -> Unit = {},
     onBoardTransitVehicle: () -> Unit = {},
+    arriveByEpochSec: Long? = null,
+    onArriveByChange: (Long?) -> Unit = {},
+    onPinHome: (LatLng, String) -> Unit = { _, _ -> },
+    onPinWork: (LatLng, String) -> Unit = { _, _ -> },
 ) {
     Column(
         modifier =
@@ -218,6 +234,8 @@ fun BottomSheetContent(
                         onDestSelected = onDestSelected,
                         onSearchPlace = onSearchPlace,
                         onSaveFavorite = onSaveFavorite,
+                        onPinHome = onPinHome,
+                        onPinWork = onPinWork,
                     )
                 SpoofMode.DIRECTIONS ->
                     DirectionsModePanel(
@@ -279,6 +297,8 @@ fun BottomSheetContent(
                         onBoardLiveVehicle = onBoardLiveVehicle,
                         onSpoofNow = onSpoofItineraryNow,
                         onBoardTransitVehicle = onBoardTransitVehicle,
+                        arriveByEpochSec = arriveByEpochSec,
+                        onArriveByChange = onArriveByChange,
                         isLoading = isLoadingTransit,
                         error = transitError,
                         speedMultiplier = transitMultiplier,
@@ -319,6 +339,8 @@ private fun StaticModePanel(
     onDestSelected: (LatLng, String) -> Unit,
     onSearchPlace: suspend (String) -> List<PlaceSuggestion>,
     onSaveFavorite: () -> Unit,
+    onPinHome: (LatLng, String) -> Unit,
+    onPinWork: (LatLng, String) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Card(
@@ -404,17 +426,36 @@ private fun StaticModePanel(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(12.dp))
-                    AssistChip(
-                        onClick = onSaveFavorite,
-                        label = { Text("Save to Favorites") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.StarBorder,
-                                null,
-                                Modifier.size(AssistChipDefaults.IconSize),
-                            )
-                        },
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AssistChip(
+                            onClick = onSaveFavorite,
+                            label = { Text("Save Favorite") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.StarBorder,
+                                    null,
+                                    Modifier.size(AssistChipDefaults.IconSize),
+                                )
+                            },
+                        )
+                        AssistChip(
+                            onClick = { onPinHome(targetLatLng, destText.ifBlank { "Home" }) },
+                            label = { Text("Pin Home") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Home, null, Modifier.size(AssistChipDefaults.IconSize))
+                            },
+                        )
+                        AssistChip(
+                            onClick = { onPinWork(targetLatLng, destText.ifBlank { "School / Work" }) },
+                            label = { Text("Pin Work") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Work, null, Modifier.size(AssistChipDefaults.IconSize))
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -779,7 +820,7 @@ private fun DirectionsModePanel(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun TransitModePanel(
     originText: String,
@@ -808,6 +849,8 @@ private fun TransitModePanel(
     onBoardLiveVehicle: (LiveTransitVehicle) -> Unit = {},
     onSpoofNow: (TransitItinerary) -> Unit = {},
     onBoardTransitVehicle: () -> Unit = {},
+    arriveByEpochSec: Long? = null,
+    onArriveByChange: (Long?) -> Unit = {},
     isLoading: Boolean,
     error: String?,
     speedMultiplier: Float,
@@ -820,6 +863,8 @@ private fun TransitModePanel(
     remainingDistance: Double?,
     isSpoofing: Boolean,
 ) {
+    var showArriveByDialog by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxWidth()) {
         AddressPairCard(
             originText = originText,
@@ -961,6 +1006,8 @@ private fun TransitModePanel(
                             when {
                                 playbackState.stairPhase != StairPhase.NONE ->
                                     "${playbackState.stairPhase.label} (${String.format("%+.1fm", playbackState.verticalOffsetMeters)})"
+                                playbackState.isHoldingAtOrigin ->
+                                    "Holding at Origin Until Leave Time"
                                 playbackState.isWaitingForDeparture ->
                                     "Waiting for ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
                                 playbackState.currentLegMode == TransitLegMode.WALK ->
@@ -980,11 +1027,24 @@ private fun TransitModePanel(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-                    if (playbackState.isWaitingForDeparture) {
+                    if (playbackState.isHoldingAtOrigin || playbackState.isWaitingForDeparture) {
                         Spacer(Modifier.height(4.dp))
                         val rem = playbackState.waitRemainingSeconds
                         val stopName = playbackState.nextStopName ?: "Stop / Terminal"
-                        if (rem <= 0L) {
+                        if (playbackState.isHoldingAtOrigin) {
+                            val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
+                            val leaveStr = playbackState.leaveOriginEpochSec?.let { formatEpochTime(it) }
+                            Text(
+                                text =
+                                    if (leaveStr != null) {
+                                        "Staying at origin • walk out at $leaveStr (in $waitText)"
+                                    } else {
+                                        "Staying at origin • leaving in $waitText"
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else if (rem <= 0L) {
                             Text(
                                 text = "Waiting at $stopName • Tap \"Start ${playbackState.currentLegMode.label}\" once you board",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1016,7 +1076,13 @@ private fun TransitModePanel(
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Start ${playbackState.currentLegMode.label} Now")
+                                Text(
+                                    if (playbackState.isHoldingAtOrigin) {
+                                        "Leave Origin & Walk Now"
+                                    } else {
+                                        "Start ${playbackState.currentLegMode.label} Now"
+                                    },
+                                )
                             }
                         }
                     } else {
@@ -1068,8 +1134,37 @@ private fun TransitModePanel(
             text = timingMode.description,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 8.dp),
+            modifier = Modifier.padding(bottom = 6.dp),
         )
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = arriveByEpochSec == null,
+                onClick = { onArriveByChange(null) },
+                label = { Text("Leave Now", style = MaterialTheme.typography.labelSmall) },
+            )
+            FilterChip(
+                selected = arriveByEpochSec != null,
+                onClick = { showArriveByDialog = true },
+                leadingIcon = { Icon(Icons.Default.Schedule, null, Modifier.size(14.dp)) },
+                label = {
+                    val text =
+                        if (arriveByEpochSec != null) {
+                            "Arrive By ${formatEpochTime(arriveByEpochSec)}"
+                        } else {
+                            "Arrive By..."
+                        }
+                    Text(text, style = MaterialTheme.typography.labelSmall)
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
 
         Text(
             "Playback Speed",
@@ -1121,6 +1216,44 @@ private fun TransitModePanel(
                     )
                 }
             }
+        }
+
+        if (showArriveByDialog) {
+            val nowCal = Calendar.getInstance()
+            val pickerState =
+                rememberTimePickerState(
+                    initialHour = (nowCal.get(Calendar.HOUR_OF_DAY) + 1) % 24,
+                    initialMinute = nowCal.get(Calendar.MINUTE),
+                )
+            AlertDialog(
+                onDismissRequest = { showArriveByDialog = false },
+                title = { Text("Plan Target Arrival Time") },
+                text = { TimePicker(state = pickerState) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val targetCal =
+                                Calendar.getInstance().apply {
+                                    set(Calendar.HOUR_OF_DAY, pickerState.hour)
+                                    set(Calendar.MINUTE, pickerState.minute)
+                                    set(Calendar.SECOND, 0)
+                                    if (timeInMillis <= System.currentTimeMillis()) {
+                                        add(Calendar.DAY_OF_YEAR, 1)
+                                    }
+                                }
+                            onArriveByChange(targetCal.timeInMillis / 1000L)
+                            showArriveByDialog = false
+                        },
+                    ) {
+                        Text("Find Trips")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showArriveByDialog = false }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
 
         itineraries.forEachIndexed { idx, itinerary ->

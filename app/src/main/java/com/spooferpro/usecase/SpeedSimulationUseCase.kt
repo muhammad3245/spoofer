@@ -32,6 +32,9 @@ class SpeedSimulationUseCase
         private var smoothedSpeedScale = 0.35
         private var pauseIsRedLight = false
         private var stepPhaseAccumRad = 0.0
+        private var walkWavePhaseRad = 0.0
+        private var distSinceOrganicPause = 0.0
+        private var nextOrganicPauseThreshold = 220.0
         var totalDistanceTraveled = 0.0
             private set
 
@@ -80,6 +83,9 @@ class SpeedSimulationUseCase
             progressAlongSegment = 0.0
             totalDistanceTraveled = 0.0
             stepPhaseAccumRad = 0.0
+            walkWavePhaseRad = 0.0
+            distSinceOrganicPause = 0.0
+            nextOrganicPauseThreshold = kotlin.random.Random.nextDouble(180.0, 320.0)
             stopAndGoActive = stopAndGoEnabled
             pauseRemainingMs = 0L
             pauseIsRedLight = false
@@ -122,6 +128,7 @@ class SpeedSimulationUseCase
             }
 
             stepPhaseAccumRad += (deltaMs / 1000.0) * 5.8
+            walkWavePhaseRad += (deltaMs / 1000.0) * 0.42
             val (slopeScale, activeStairPhase) = currentSlopeInfo()
             val targetMotionScale = computeTargetMotionScale(distanceThisTickMeters)
             val rampRate =
@@ -137,7 +144,13 @@ class SpeedSimulationUseCase
                 } else {
                     smoothedSpeedScale + (targetMotionScale - smoothedSpeedScale) * rampRate
                 }
-            val effectiveScale = (slopeScale * smoothedSpeedScale).coerceIn(0.22, 1.0)
+            val walkWave =
+                if (activeTransportMode == TransportMode.WALK && distanceThisTickMeters < 80f) {
+                    (1.0 + 0.09 * sin(walkWavePhaseRad) + 0.04 * sin(walkWavePhaseRad * 2.3)).coerceIn(0.86, 1.14)
+                } else {
+                    1.0
+                }
+            val effectiveScale = (slopeScale * smoothedSpeedScale * walkWave).coerceIn(0.22, 1.14)
             var remainingMeters = (distanceThisTickMeters.toDouble() * effectiveScale).coerceAtLeast(0.0)
 
             while (remainingMeters > 0 && currentSegmentIndex < polylinePoints.lastIndex) {
@@ -154,9 +167,21 @@ class SpeedSimulationUseCase
                 if (remainingMeters < remainingInSeg) {
                     progressAlongSegment += remainingMeters
                     totalDistanceTraveled += remainingMeters
+                    distSinceOrganicPause += remainingMeters
                     val fraction = (progressAlongSegment / segLength).coerceIn(0.0, 1.0)
                     val position = interpolate(segStart, segEnd, fraction)
-                    lastBearing = normalizeBearing(calculateBearing(segStart, segEnd))
+                    val segBearing = calculateBearing(segStart, segEnd)
+                    lastBearing = easeBearing(lastBearing, segBearing)
+                    if (stopAndGoActive &&
+                        activeTransportMode == TransportMode.WALK &&
+                        distanceThisTickMeters < 80f &&
+                        distSinceOrganicPause >= nextOrganicPauseThreshold
+                    ) {
+                        distSinceOrganicPause = 0.0
+                        nextOrganicPauseThreshold = kotlin.random.Random.nextDouble(180.0, 320.0)
+                        pauseIsRedLight = false
+                        pauseRemainingMs = kotlin.random.Random.nextLong(3_200L, 6_500L)
+                    }
                     val cadencedAlt = sampleElevationWithCadence(currentSegmentIndex, fraction, activeStairPhase)
                     return MovementResult(
                         position = position,
@@ -170,7 +195,8 @@ class SpeedSimulationUseCase
                 } else {
                     remainingMeters -= remainingInSeg
                     totalDistanceTraveled += remainingInSeg
-                    lastBearing = normalizeBearing(calculateBearing(segStart, segEnd))
+                    distSinceOrganicPause += remainingInSeg
+                    lastBearing = easeBearing(lastBearing, calculateBearing(segStart, segEnd))
                     currentSegmentIndex++
                     progressAlongSegment = 0.0
                     turnDegreesByVertex[currentSegmentIndex]?.let { turnDeg ->
@@ -282,6 +308,20 @@ class SpeedSimulationUseCase
                     }
                 else -> 1.0
             }
+
+        private fun easeBearing(
+            currentDeg: Float,
+            targetDeg: Float,
+        ): Float {
+            val alpha =
+                when (activeTransportMode) {
+                    TransportMode.CAR -> 0.30f
+                    TransportMode.BIKE -> 0.42f
+                    TransportMode.WALK -> 0.60f
+                }
+            val diff = ((targetDeg - currentDeg + 540f) % 360f) - 180f
+            return normalizeBearing(currentDeg + diff * alpha)
+        }
 
         private fun detectTurns(points: List<LatLng>): Map<Int, Float> {
             if (points.size < 3) return emptyMap()

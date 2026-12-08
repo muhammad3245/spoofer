@@ -16,6 +16,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -31,8 +32,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
@@ -40,7 +43,9 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +101,7 @@ import com.spooferpro.ui.component.LocationSearchBar
 import com.spooferpro.ui.component.MockLocationSetupDialog
 import com.spooferpro.ui.component.SpooferMapView
 import com.spooferpro.ui.component.StatusChip
+import com.spooferpro.usecase.SpeedSimulationUseCase
 import com.spooferpro.viewmodel.FavoritesViewModel
 import com.spooferpro.viewmodel.MapPinTarget
 import com.spooferpro.viewmodel.MapViewModel
@@ -133,6 +139,9 @@ fun MapScreen(
     val joySpeedKmh by mapViewModel.joySpeedKmh.collectAsState()
     val transitMultiplier by mapViewModel.transitSpeedMultiplier.collectAsState()
     val transitTimingMode by mapViewModel.transitTimingMode.collectAsState()
+    val arriveByEpochSec by mapViewModel.arriveByEpochSec.collectAsState()
+    val homePlace by mapViewModel.homePlace.collectAsState()
+    val workPlace by mapViewModel.workPlace.collectAsState()
     val totalDistanceTraveled by mapViewModel.totalDistanceTraveled.collectAsState()
     val currentHeading by mapViewModel.currentHeading.collectAsState()
 
@@ -178,6 +187,7 @@ fun MapScreen(
     var showRoutinesSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
+    var pendingTeleportGuard by remember { mutableStateOf<Triple<LatLng, String, Double>?>(null) }
     val favoritesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val nearbySheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val routinesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -281,8 +291,19 @@ fun MapScreen(
             SpoofMode.STATIC -> {
                 val target = targetLatLng ?: originLatLng ?: cameraPosition
                 if (target != null) {
-                    mapViewModel.setTarget(target, targetAddress.takeIf { it.isNotBlank() })
-                    spoofViewModel.startStaticSpoof(target, targetAddress)
+                    val baseline = currentSpoofedLocation ?: originLatLng
+                    val distM =
+                        if (baseline != null) {
+                            SpeedSimulationUseCase.distanceBetween(baseline, target)
+                        } else {
+                            0.0
+                        }
+                    if (distM > 500.0) {
+                        pendingTeleportGuard = Triple(target, targetAddress, distM)
+                    } else {
+                        mapViewModel.setTarget(target, targetAddress.takeIf { it.isNotBlank() })
+                        spoofViewModel.startStaticSpoof(target, targetAddress)
+                    }
                 }
             }
             SpoofMode.DIRECTIONS -> {
@@ -402,9 +423,9 @@ fun MapScreen(
         }
     }
 
-    LaunchedEffect(selectedMode, originLatLng, targetLatLng) {
+    LaunchedEffect(selectedMode, originLatLng, targetLatLng, arriveByEpochSec) {
         if (selectedMode == SpoofMode.TRANSIT && originLatLng != null && targetLatLng != null) {
-            spoofViewModel.fetchTransitRoutes(originLatLng!!, targetLatLng!!)
+            spoofViewModel.fetchTransitRoutes(originLatLng!!, targetLatLng!!, arriveByEpochSec)
         }
     }
 
@@ -552,6 +573,16 @@ fun MapScreen(
                     )
                 },
                 onBoardTransitVehicle = { spoofViewModel.confirmBoardTransitVehicle() },
+                arriveByEpochSec = arriveByEpochSec,
+                onArriveByChange = { mapViewModel.setArriveByEpochSec(it) },
+                onPinHome = { ll, lbl ->
+                    mapViewModel.pinHome(ll, lbl)
+                    Toast.makeText(context, "Pinned Home", Toast.LENGTH_SHORT).show()
+                },
+                onPinWork = { ll, lbl ->
+                    mapViewModel.pinWork(ll, lbl)
+                    Toast.makeText(context, "Pinned School / Work", Toast.LENGTH_SHORT).show()
+                },
             )
         },
     ) { _ ->
@@ -606,6 +637,46 @@ fun MapScreen(
                     onSettingsClick = onNavigateToSettings,
                     onSearch = { query -> mapViewModel.searchPlaces(query) },
                 )
+
+                if (homePlace != null || workPlace != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        homePlace?.let { home ->
+                            val homeLl = LatLng(home.latitude, home.longitude)
+                            AssistChip(
+                                onClick = {
+                                    val orig = currentSpoofedLocation ?: originLatLng
+                                    if (orig != null) mapViewModel.setOrigin(orig)
+                                    mapViewModel.setTarget(homeLl, home.label)
+                                    mapViewModel.setMode(SpoofMode.TRANSIT)
+                                    cameraTarget = homeLl
+                                    cameraZoom = 14.5f
+                                    cameraNonce++
+                                },
+                                leadingIcon = { Icon(Icons.Default.Home, null, Modifier.size(16.dp)) },
+                                label = { Text("Transit Home") },
+                            )
+                        }
+                        workPlace?.let { work ->
+                            val workLl = LatLng(work.latitude, work.longitude)
+                            AssistChip(
+                                onClick = {
+                                    val orig = currentSpoofedLocation ?: originLatLng
+                                    if (orig != null) mapViewModel.setOrigin(orig)
+                                    mapViewModel.setTarget(workLl, work.label)
+                                    mapViewModel.setMode(SpoofMode.TRANSIT)
+                                    cameraTarget = workLl
+                                    cameraZoom = 14.5f
+                                    cameraNonce++
+                                },
+                                leadingIcon = { Icon(Icons.Default.Work, null, Modifier.size(16.dp)) },
+                                label = { Text("Transit ${work.label.substringBefore(",")}") },
+                            )
+                        }
+                    }
+                }
 
                 if (!hasMockPermission || serviceError != null) {
                     Spacer(Modifier.height(8.dp))
@@ -676,15 +747,24 @@ fun MapScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text =
+                                val title =
+                                    if (activeTransitState.isHoldingAtOrigin) {
+                                        "Holding at Origin"
+                                    } else {
                                         "Waiting for ${activeTransitState.currentLegMode.label} " +
-                                            activeTransitState.currentLine.orEmpty(),
+                                            activeTransitState.currentLine.orEmpty()
+                                    }
+                                Text(
+                                    text = title,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
                                 val waitDetail =
-                                    if (activeTransitState.waitRemainingSeconds > 0L) {
+                                    if (activeTransitState.isHoldingAtOrigin) {
+                                        val w = activeTransitState.waitRemainingSeconds
+                                        val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
+                                        "Walk out for ${activeTransitState.nextStopName ?: "stop"} in $wStr"
+                                    } else if (activeTransitState.waitRemainingSeconds > 0L) {
                                         val w = activeTransitState.waitRemainingSeconds
                                         val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
                                         "${activeTransitState.nextStopName ?: "Stop"} • in $wStr"
@@ -699,7 +779,13 @@ fun MapScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             Button(onClick = { spoofViewModel.confirmBoardTransitVehicle() }) {
-                                Text("Start ${activeTransitState.currentLegMode.label}")
+                                Text(
+                                    if (activeTransitState.isHoldingAtOrigin) {
+                                        "Walk Now"
+                                    } else {
+                                        "Start ${activeTransitState.currentLegMode.label}"
+                                    },
+                                )
                             }
                         }
                     }
@@ -1250,5 +1336,53 @@ fun MapScreen(
 
     if (showSetupDialog) {
         MockLocationSetupDialog(onDismiss = { spoofViewModel.dismissSetupDialog() })
+    }
+
+    pendingTeleportGuard?.let { (guardTarget, guardLabel, distMeters) ->
+        val distKm = distMeters / 1000.0
+        val driveMin = ((distKm / 45.0) * 60.0).toInt().coerceAtLeast(1)
+        val walkMin = ((distKm / 5.0) * 60.0).toInt().coerceAtLeast(1)
+        AlertDialog(
+            onDismissRequest = { pendingTeleportGuard = null },
+            icon = { Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Velocity Check: ${String.format("%.1f km", distKm)} Jump") },
+            text = {
+                Text(
+                    "Instant teleporting ${String.format("%.1f km", distKm)} in 1 second can flag velocity checks " +
+                        "(realistic drive ~$driveMin min, walk ~$walkMin min). Choose how to travel:",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val orig = currentSpoofedLocation ?: originLatLng
+                    if (orig != null) mapViewModel.setOrigin(orig)
+                    mapViewModel.setTarget(guardTarget, guardLabel.takeIf { it.isNotBlank() })
+                    mapViewModel.setMode(SpoofMode.TRANSIT)
+                    pendingTeleportGuard = null
+                }) {
+                    Text("Switch to Transit")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val orig = currentSpoofedLocation ?: originLatLng
+                        if (orig != null) mapViewModel.setOrigin(orig)
+                        mapViewModel.setTarget(guardTarget, guardLabel.takeIf { it.isNotBlank() })
+                        mapViewModel.setMode(SpoofMode.DIRECTIONS)
+                        pendingTeleportGuard = null
+                    }) {
+                        Text("Use Route")
+                    }
+                    TextButton(onClick = {
+                        mapViewModel.setTarget(guardTarget, guardLabel.takeIf { it.isNotBlank() })
+                        spoofViewModel.startStaticSpoof(guardTarget, guardLabel)
+                        pendingTeleportGuard = null
+                    }) {
+                        Text("Jump Anyway", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+        )
     }
 }

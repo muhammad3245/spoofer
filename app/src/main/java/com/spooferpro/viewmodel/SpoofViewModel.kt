@@ -333,6 +333,7 @@ class SpoofViewModel
         fun fetchTransitRoutes(
             origin: LatLng,
             destination: LatLng,
+            arrivalEpochSec: Long? = null,
         ) {
             transitFetchJob?.cancel()
             val dLat = origin.latitude - destination.latitude
@@ -349,7 +350,7 @@ class SpoofViewModel
                     _isLoadingTransit.value = true
                     _transitError.value = null
                     try {
-                        val routes = transitRepo.getTransitRoutes(origin, destination)
+                        val routes = transitRepo.getTransitRoutes(origin, destination, arrivalEpochSec = arrivalEpochSec)
                         _transitItineraries.value = routes
                         _selectedTransitIndex.value = 0
                         _transitError.value = null

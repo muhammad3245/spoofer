@@ -135,6 +135,27 @@ class MockLocationProvider
         }
 
         @SuppressLint("MissingPermission")
+        fun ensureMockModeActive(): Boolean {
+            if (checkMockPermission() != MockPermissionStatus.GRANTED) {
+                isProviderAdded = false
+                return false
+            }
+            val anyMissing =
+                providersToMock().any { provider ->
+                    runCatching { !locationManager.isProviderEnabled(provider) }.getOrDefault(true)
+                }
+            if (!isProviderAdded || anyMissing) {
+                return addTestProvider()
+            }
+            return try {
+                fusedLocationClient.setMockMode(true)
+                true
+            } catch (_: Exception) {
+                addTestProvider()
+            }
+        }
+
+        @SuppressLint("MissingPermission")
         fun removeTestProvider() {
             try {
                 fusedLocationClient.setMockMode(false)

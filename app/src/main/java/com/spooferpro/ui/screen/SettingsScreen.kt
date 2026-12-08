@@ -98,6 +98,7 @@ fun SettingsScreen(
     val sidewalkOffset by viewModel.sidewalkOffsetMeters.collectAsState()
     val stopAndGoEnabled by viewModel.stopAndGoEnabled.collectAsState()
     val realisticAccuracyEnabled by viewModel.realisticAccuracyEnabled.collectAsState()
+    val lowBatteryGuardEnabled by viewModel.lowBatteryGuardEnabled.collectAsState()
     val isSpoofingActive by MockLocationService.isActive.collectAsState()
     val currentSpoofedPos by MockLocationService.currentLocation.collectAsState()
     val scope = rememberCoroutineScope()
@@ -272,6 +273,19 @@ fun SettingsScreen(
                     Switch(
                         checked = realisticAccuracyEnabled,
                         onCheckedChange = { viewModel.setRealisticAccuracyEnabled(it) },
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
+            ListItem(
+                headlineContent = { Text("Low-Battery Leak Guard") },
+                supportingContent = {
+                    Text("Urgent notification at <=10% battery so you can stop before phone shuts off")
+                },
+                trailingContent = {
+                    Switch(
+                        checked = lowBatteryGuardEnabled,
+                        onCheckedChange = { viewModel.setLowBatteryGuardEnabled(it) },
                     )
                 },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
@@ -457,7 +471,7 @@ fun SettingsScreen(
             CategoryHeader("About")
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(
-                    "SpooferPro v1.4.4",
+                    "SpooferPro v1.5.0",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -657,6 +671,14 @@ private fun runSecurityAudit(
                         data = Uri.parse("package:${context.packageName}")
                     }
                 },
+        ),
+    )
+
+    checks.add(
+        AuditCheck(
+            title = "Update Auto-Resume & Watchdog",
+            detail = "Good: Provider keep-alive (10s) & MY_PACKAGE_REPLACED resume enabled",
+            status = AuditStatus.GOOD,
         ),
     )
 

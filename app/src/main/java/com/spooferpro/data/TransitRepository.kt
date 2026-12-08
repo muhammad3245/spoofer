@@ -45,6 +45,7 @@ class TransitRepository
             origin: LatLng,
             destination: LatLng,
             departureEpochSec: Long? = null,
+            arrivalEpochSec: Long? = null,
         ): List<TransitItinerary> =
             withContext(Dispatchers.IO) {
                 if (haversineMeters(origin, destination) < 20.0) {
@@ -59,7 +60,7 @@ class TransitRepository
                         async {
                             if (apiKey.isNotBlank()) {
                                 runCatching {
-                                    fetchGoogleDirectionsApiTransit(origin, destination, apiKey, departureEpochSec)
+                                    fetchGoogleDirectionsApiTransit(origin, destination, apiKey, departureEpochSec, arrivalEpochSec)
                                 }.getOrDefault(emptyList())
                             } else {
                                 emptyList()
@@ -67,7 +68,7 @@ class TransitRepository
                         }
                     val googleWebDeferred =
                         async {
-                            if (departureEpochSec == null) {
+                            if (departureEpochSec == null && arrivalEpochSec == null) {
                                 runCatching { fetchGoogleMapsLiveTransit(origin, destination) }.getOrDefault(emptyList())
                             } else {
                                 emptyList()
@@ -75,36 +76,46 @@ class TransitRepository
                         }
                     val edelweissDeferred =
                         async {
-                            runCatching { fetchCatenaryEdelweissTransit(origin, destination, departureEpochSec) }.getOrDefault(emptyList())
+                            val depHint =
+                                arrivalEpochSec?.let { (it - 2400L).coerceAtLeast(System.currentTimeMillis() / 1000L) }
+                                    ?: departureEpochSec
+                            runCatching { fetchCatenaryEdelweissTransit(origin, destination, depHint) }.getOrDefault(emptyList())
                         }
 
-                    val googleApiRoutes = googleApiDeferred.await()
-                    val googleWebRoutes = googleWebDeferred.await()
-                    val edelweissRoutes = edelweissDeferred.await()
+                    val rawResult =
+                        run {
+                            val googleApiRoutes = googleApiDeferred.await()
+                            val googleWebRoutes = googleWebDeferred.await()
+                            val edelweissRoutes = edelweissDeferred.await()
+                            val googleRoutes = if (googleApiRoutes.isNotEmpty()) googleApiRoutes else googleWebRoutes
 
-                    val googleRoutes = if (googleApiRoutes.isNotEmpty()) googleApiRoutes else googleWebRoutes
+                            when {
+                                googleRoutes.isNotEmpty() -> {
+                                    val enriched = googleRoutes.map { enrichGoogleItinerary(it, edelweissRoutes) }
+                                    val extraCatenary =
+                                        edelweissRoutes.filter { cat ->
+                                            enriched.none { sameSummary(it, cat) }
+                                        }.take(2)
+                                    enriched + extraCatenary
+                                }
+                                edelweissRoutes.isNotEmpty() -> edelweissRoutes
+                                else ->
+                                    runCatching {
+                                        fetchTransitousTransit(origin, destination, departureEpochSec, arrivalEpochSec)
+                                    }.getOrDefault(emptyList())
+                            }
+                        }
 
-                    if (googleRoutes.isNotEmpty()) {
-                        // Enrich Google Maps transit legs with Catenary high-res polylines & walking paths
-                        val enriched = googleRoutes.map { enrichGoogleItinerary(it, edelweissRoutes) }
-                        val extraCatenary =
-                            edelweissRoutes.filter { cat ->
-                                enriched.none { sameSummary(it, cat) }
-                            }.take(2)
-                        return@coroutineScope enriched + extraCatenary
+                    if (rawResult.isEmpty()) {
+                        throw IOException("No real-time transit routes found between these addresses")
                     }
 
-                    if (edelweissRoutes.isNotEmpty()) {
-                        return@coroutineScope edelweissRoutes
+                    if (arrivalEpochSec != null) {
+                        val onTime = rawResult.filter { it.endEpochSec <= arrivalEpochSec + 120L }.sortedByDescending { it.endEpochSec }
+                        val late = rawResult.filter { it.endEpochSec > arrivalEpochSec + 120L }.sortedBy { it.endEpochSec }
+                        return@coroutineScope (onTime + late)
                     }
-
-                    val transitousRoutes =
-                        runCatching { fetchTransitousTransit(origin, destination, departureEpochSec) }.getOrDefault(emptyList())
-                    if (transitousRoutes.isNotEmpty()) {
-                        return@coroutineScope transitousRoutes
-                    }
-
-                    throw IOException("No real-time transit routes found between these addresses")
+                    rawResult
                 }
             }
 
@@ -113,13 +124,19 @@ class TransitRepository
             destination: LatLng,
             apiKey: String,
             departureEpochSec: Long? = null,
+            arrivalEpochSec: Long? = null,
         ): List<TransitItinerary> {
-            val depParam = departureEpochSec?.toString() ?: "now"
+            val timeClause =
+                if (arrivalEpochSec != null) {
+                    "arrival_time=$arrivalEpochSec"
+                } else {
+                    "departure_time=${departureEpochSec ?: "now"}"
+                }
             val url =
                 "https://maps.googleapis.com/maps/api/directions/json" +
                     "?origin=${origin.latitude},${origin.longitude}" +
                     "&destination=${destination.latitude},${destination.longitude}" +
-                    "&mode=transit&departure_time=$depParam&alternatives=true&key=$apiKey"
+                    "&mode=transit&$timeClause&alternatives=true&key=$apiKey"
             val request = Request.Builder().url(url).build()
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
@@ -595,10 +612,14 @@ class TransitRepository
             origin: LatLng,
             destination: LatLng,
             departureEpochSec: Long? = null,
+            arrivalEpochSec: Long? = null,
         ): List<TransitItinerary> {
+            val targetTime = arrivalEpochSec ?: departureEpochSec
             val timeQuery =
-                departureEpochSec?.let {
-                    "&time=" + java.net.URLEncoder.encode(Instant.ofEpochSecond(it).toString(), "UTF-8")
+                targetTime?.let {
+                    val encoded = java.net.URLEncoder.encode(Instant.ofEpochSecond(it).toString(), "UTF-8")
+                    val arriveFlag = if (arrivalEpochSec != null) "&arriveBy=true" else ""
+                    "&time=$encoded$arriveFlag"
                 }.orEmpty()
             val url =
                 "https://api.transitous.org/api/v1/plan" +

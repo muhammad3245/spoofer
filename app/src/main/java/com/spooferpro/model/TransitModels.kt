@@ -18,15 +18,25 @@ enum class TransitTimingMode(
     val label: String,
     val description: String,
 ) {
+    WAIT_AT_ORIGIN_UNTIL_LEAVE(
+        label = "Hold Until Leave",
+        description = "Stay at your origin until just in time to walk out",
+    ),
     WAIT_FOR_SCHEDULE(
         label = "Wait for Schedule",
         description = "Hold at stop/terminal until scheduled departure",
     ),
     START_EARLY_ADAPT(
         label = "Start Early (Adapt)",
-        description = "Move right away from your start time & adapt to changes",
+        description = "Hold for Start Bus tap, then adapt to next connections",
     ),
 }
+
+data class PinnedPlace(
+    val label: String,
+    val latitude: Double,
+    val longitude: Double,
+)
 
 enum class StairPhase(val label: String) {
     NONE(""),
@@ -93,8 +103,10 @@ data class TransitPlaybackState(
     val isRealTime: Boolean = false,
     val speedMultiplier: Float = 1f,
     val timingMode: TransitTimingMode = TransitTimingMode.WAIT_FOR_SCHEDULE,
+    val isHoldingAtOrigin: Boolean = false,
     val isWaitingForDeparture: Boolean = false,
     val isAwaitingBoardTap: Boolean = false,
+    val leaveOriginEpochSec: Long? = null,
     val scheduledDepartureEpochSec: Long? = null,
     val waitRemainingSeconds: Long = 0L,
     val delayMinutes: Int? = null,

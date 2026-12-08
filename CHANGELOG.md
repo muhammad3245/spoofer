@@ -4,6 +4,18 @@ All notable releases and enhancements in **SpooferPro** (forked from [`r69shabh/
 
 ---
 
+## [v1.5.0] — Smart Hold-Until-Leave, Arrive-By Planner, Home/Work Pins, Watchdog & Auto-Resume
+### Added
+- **Wait at Origin Until Leave Time (`Hold Until Leave`):** Stays parked inside your starting building/origin until the exact leave time before starting the walk leg to your bus stop/station (with a **`Leave Origin & Walk Now`** shortcut).
+- **Arrive-By Smart Planner (`Arrive By HH:MM`):** Time-picker planner in the Transit tab that fetches trips arriving right on or before your chosen target arrival time.
+- **1-Tap Home & Work Pinning:** Pin locations as **Home** or **School / Work** right from the Static card for 1-tap **`Transit Home`** / **`Transit Work`** quick chips from any spoofed spot.
+- **Teleport Velocity Guard:** Warns before long (`>500m`) instant static teleports with realistic drive/walk estimates and 1-tap **Switch to Transit** / **Use Route** safety options.
+- **Human Walking Pace Waves & Turn Arcs:** Natural sinusoidal walking pace modulation (`0.86x–1.14x`), organic brief breaks on long walks, and speed-scaled turn-arc heading easing.
+- **Update Auto-Resume (`PackageReplacedReceiver`):** Persists active spoof state and automatically restores spoofing immediately after future APK updates (`ACTION_MY_PACKAGE_REPLACED`).
+- **Mock Provider Keep-Alive Watchdog & Low-Battery Guard:** Checks mock provider health every 10s (`ensureMockModeActive()`) and posts an urgent alert notification at `≤10%` battery when unplugged.
+
+---
+
 ## [v1.4.4] — Worldwide Global Readiness & Open-Source Fork Polish
 ### Added & Changed
 - **Worldwide city-agnostic initialization:** Removed regional default fallback coordinates (`51.0447, -114.0719`) from `MapViewModel` and `MapContainer`, and replaced regional UI examples with neutral global labels (`Home -> Station -> Office`).

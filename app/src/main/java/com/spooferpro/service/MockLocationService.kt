@@ -7,12 +7,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.MainActivity
+import com.spooferpro.data.ActiveSpoofSnapshot
 import com.spooferpro.data.PreferencesDataStore
 import com.spooferpro.data.TransitRepository
 import com.spooferpro.data.TransitSessionHolder
@@ -500,10 +502,16 @@ class MockLocationService : Service() {
                 var lastTickRealTime = startRealTime
                 var lastSettingsCheckTime = 0L
                 var lastSchedulePollRealTime = 0L
+                var lastWatchdogRealTime = 0L
+                var lastBatteryCheckRealTime = 0L
+                var lowBatteryAlertSent = false
                 var jitterEnabled = true
                 var jitterIntensity = 2f
                 var configuredIntervalMs = 500L
                 var realisticAccuracy = true
+                var lowBatteryGuard = true
+
+                persistSnapshot()
 
                 while (true) {
                     val nowMs = SystemClock.elapsedRealtime()
@@ -518,6 +526,23 @@ class MockLocationService : Service() {
                             jitterIntensity = prefsDataStore.jitterIntensity.first()
                             configuredIntervalMs = prefsDataStore.gpsUpdateInterval.first()
                             realisticAccuracy = prefsDataStore.realisticAccuracyEnabled.first()
+                            lowBatteryGuard = prefsDataStore.lowBatteryGuardEnabled.first()
+                        }
+                    }
+
+                    if (nowMs - lastWatchdogRealTime >= 10_000L) {
+                        lastWatchdogRealTime = nowMs
+                        mockLocationProvider.ensureMockModeActive()
+                        persistSnapshot()
+                    }
+
+                    if (lowBatteryGuard && !lowBatteryAlertSent && nowMs - lastBatteryCheckRealTime >= 30_000L) {
+                        lastBatteryCheckRealTime = nowMs
+                        val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+                        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        if (pct in 1..10 && !bm.isCharging) {
+                            lowBatteryAlertSent = true
+                            postLowBatteryAlert(pct)
                         }
                     }
 
@@ -975,7 +1000,11 @@ class MockLocationService : Service() {
     private fun stopSpoofing(clearError: Boolean = true) {
         logHistoryEnd()
         cancelArrivalNotification()
+        cancelLowBatteryAlert()
         releaseWakeLock()
+        scope.launch(Dispatchers.IO) {
+            runCatching { prefsDataStore.clearActiveSnapshot() }
+        }
         floatingJoystickWindow?.dismiss()
         floatingJoystickWindow = null
         initJob?.cancel()
@@ -1254,7 +1283,11 @@ class MockLocationService : Service() {
             builder.addAction(
                 Notification.Action.Builder(
                     null,
-                    "Start ${transitPlayback.currentLegMode.label}",
+                    if (transitPlayback.isHoldingAtOrigin) {
+                        "Leave Now"
+                    } else {
+                        "Start ${transitPlayback.currentLegMode.label}"
+                    },
                     boardPendingIntent,
                 ).build(),
             )
@@ -1311,6 +1344,11 @@ class MockLocationService : Service() {
             } else {
                 listOfNotNull(state.currentLegMode.label, state.currentLine).joinToString(" ")
             }
+        if (state.isHoldingAtOrigin) {
+            val waitSec = state.waitRemainingSeconds
+            val waitStr = if (waitSec >= 60L) "${waitSec / 60L}m ${waitSec % 60L}s" else "${waitSec}s"
+            return "Holding at Origin • Leave in $waitStr"
+        }
         if (state.isWaitingForDeparture) {
             val stopPart = state.nextStopName ?: "Stop / Terminal"
             if (state.waitRemainingSeconds <= 0L) {
@@ -1331,6 +1369,49 @@ class MockLocationService : Service() {
         }
         val status = if (state.isDwellingAtStop) "Boarding / Stop" else state.nextStopName
         return listOfNotNull(legDesc, status).joinToString(" • ")
+    }
+
+    private fun persistSnapshot() {
+        val snap =
+            ActiveSpoofSnapshot(
+                mode = spoofMode.name,
+                latitude = staticLat,
+                longitude = staticLng,
+                destLatitude = destLat.takeIf { spoofMode == SpoofMode.DIRECTIONS && it != 0.0 },
+                destLongitude = destLng.takeIf { spoofMode == SpoofMode.DIRECTIONS && it != 0.0 },
+                label = activeLabel,
+                speedMps = speedMps,
+                transportMode = transportMode.name,
+            )
+        scope.launch(Dispatchers.IO) {
+            runCatching { prefsDataStore.saveActiveSnapshot(snap) }
+        }
+    }
+
+    private fun postLowBatteryAlert(percent: Int) {
+        val stopIntent = Intent(this, MockLocationService::class.java).apply { action = ACTION_STOP }
+        val stopPendingIntent =
+            PendingIntent.getService(this, 6, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, ARRIVAL_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+        val notif =
+            builder
+                .setContentTitle("Low Battery ($percent%)")
+                .setContentText("Plug in your phone or tap Stop so real location doesn't leak if battery dies.")
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(Notification.Action.Builder(null, "Stop Spoofing", stopPendingIntent).build())
+                .build()
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(LOW_BATTERY_NOTIFICATION_ID, notif)
+    }
+
+    private fun cancelLowBatteryAlert() {
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(LOW_BATTERY_NOTIFICATION_ID)
     }
 
     private fun sampleAccuracy(
@@ -1397,6 +1478,7 @@ class MockLocationService : Service() {
         private const val ARRIVAL_CHANNEL_ID = "arrival_prompt_channel"
         private const val NOTIFICATION_ID = 1001
         private const val ARRIVAL_NOTIFICATION_ID = 1002
+        private const val LOW_BATTERY_NOTIFICATION_ID = 1003
         private const val METERS_PER_DEGREE_LAT = 1.0 / 111_320.0
 
         const val ACTION_SET_STATIC = "com.spooferpro.action.SET_STATIC"

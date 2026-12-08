@@ -41,7 +41,7 @@
 
 ## What Changed From Original `Spoofer`
 
-| Area | Original `r69shabh/spoofer` | SpooferPro Fork (`v1.4.4`) |
+| Area | Original `r69shabh/spoofer` | SpooferPro Fork (`v1.5.0`) |
 | :--- | :--- | :--- |
 | **App Identity & UI** | `Spoofer` debug branding | Rebranded **`SpooferPro`** (`com.spooferpro`) with custom launcher artwork, OSMDroid + Google Maps switcher, and Material 3 polish |
 | **Geocoding & Search** | Limited single-source search | Multi-provider global autocomplete (**ArcGIS World**, **Catenary Cypress**, **Photon**, **Nominatim OSM**, **Android Geocoder**) + pasted URL/`geo:` coordinate parser |
@@ -71,8 +71,11 @@ SpooferPro is built to work **in any city or region worldwide**—nothing is loc
 ## Key Features
 
 ### Transit Simulation (`Wait for Schedule` & `Start Early`)
-- **Wait for Schedule (Default):** Walks to your stop, enters the station, holds at the platform with a live countdown until scheduled departure, polls live GTFS-RT updates every ~30s for delays, and rides real inter-stop dwell times.
+- **Wait at Origin (`Hold Until Leave`) & `Arrive By HH:MM`:** Hold statically inside your origin until leave time (never walk to the bus stop too early), or pick an **Arrive By** target time and let SpooferPro find the exact connection.
+- **Wait for Schedule:** Walks to your stop, enters the station, holds at the platform with a live countdown until scheduled departure, polls live GTFS-RT updates every ~30s for delays, and rides real inter-stop dwell times.
 - **Start Early (Adapt):** Holds at the stop displaying **`Waiting for Bus / Train`** until you tap **`Start Bus`** (from the Map card, Transit panel, or lock-screen notification), then re-anchors timestamps to when you boarded and automatically checks downstream connections for re-routing.
+- **1-Tap Home / Work Shortcuts & Teleport Velocity Guard:** Pin **Home** and **School / Work** for 1-tap transit from anywhere, plus automatic velocity sanity warnings before instant cross-town static teleports.
+- **Update Auto-Resume, Provider Watchdog & Low-Battery Guard:** Auto-resumes after future APK updates (`MY_PACKAGE_REPLACED`), checks mock provider health every 10s, and alerts at `≤10%` battery.
 - **Nearby Departures & Live Vehicles:** Browse stops within `700m`, tap **`Spoof Now`** on future departures, or inspect moving live vehicles and tap **`Board Now`**.
 
 ### Realistic Movement, Elevation & Stairs
