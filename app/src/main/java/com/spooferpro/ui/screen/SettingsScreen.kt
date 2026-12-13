@@ -99,6 +99,9 @@ fun SettingsScreen(
     val stopAndGoEnabled by viewModel.stopAndGoEnabled.collectAsState()
     val realisticAccuracyEnabled by viewModel.realisticAccuracyEnabled.collectAsState()
     val lowBatteryGuardEnabled by viewModel.lowBatteryGuardEnabled.collectAsState()
+    val autoUpdateOnLaunch by viewModel.autoUpdateOnLaunch.collectAsState()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsState()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
     val isSpoofingActive by MockLocationService.isActive.collectAsState()
     val currentSpoofedPos by MockLocationService.currentLocation.collectAsState()
     val scope = rememberCoroutineScope()
@@ -466,12 +469,45 @@ fun SettingsScreen(
                     }
                 }
             }
+            ListItem(
+                headlineContent = { Text("Auto-Update on Every Launch") },
+                supportingContent = {
+                    Text(
+                        updateStatusMessage
+                            ?: "Checks GitHub Releases on launch and automatically downloads updates",
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = autoUpdateOnLaunch,
+                        onCheckedChange = { viewModel.setAutoUpdateOnLaunch(it) },
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !isCheckingUpdate,
+                    onClick = {
+                        viewModel.checkAndInstallUpdateNow { permIntent ->
+                            runCatching { context.startActivity(permIntent) }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isCheckingUpdate) "Checking..." else "Check for Updates Now")
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             CategoryHeader("About")
             Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)) {
                 Text(
-                    "SpooferPro v1.5.0",
+                    "SpooferPro v1.5.1",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Spacer(Modifier.height(8.dp))

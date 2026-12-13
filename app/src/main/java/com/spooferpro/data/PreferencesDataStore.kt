@@ -31,6 +31,7 @@ class PreferencesDataStore
         val stopAndGoEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_STOP_AND_GO] ?: true }
         val realisticAccuracyEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_REALISTIC_ACCURACY] ?: true }
         val lowBatteryGuardEnabled: Flow<Boolean> = dataStore.data.map { it[KEY_LOW_BATTERY_GUARD] ?: true }
+        val autoUpdateOnLaunch: Flow<Boolean> = dataStore.data.map { it[KEY_AUTO_UPDATE] ?: true }
 
         val homePlace: Flow<PinnedPlace?> =
             dataStore.data.map { prefs ->
@@ -109,6 +110,10 @@ class PreferencesDataStore
             dataStore.edit { it[KEY_LOW_BATTERY_GUARD] = enabled }
         }
 
+        suspend fun setAutoUpdateOnLaunch(enabled: Boolean) {
+            dataStore.edit { it[KEY_AUTO_UPDATE] = enabled }
+        }
+
         suspend fun setHomePlace(
             label: String,
             lat: Double,
@@ -163,6 +168,7 @@ class PreferencesDataStore
             private val KEY_STOP_AND_GO = booleanPreferencesKey("stop_and_go_enabled")
             private val KEY_REALISTIC_ACCURACY = booleanPreferencesKey("realistic_accuracy_enabled")
             private val KEY_LOW_BATTERY_GUARD = booleanPreferencesKey("low_battery_guard")
+            private val KEY_AUTO_UPDATE = booleanPreferencesKey("auto_update_on_launch")
             private val KEY_HOME_LABEL = stringPreferencesKey("home_label")
             private val KEY_HOME_LAT = doublePreferencesKey("home_lat")
             private val KEY_HOME_LNG = doublePreferencesKey("home_lng")

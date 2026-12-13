@@ -4,6 +4,13 @@ All notable releases and enhancements in **SpooferPro** (forked from [`r69shabh/
 
 ---
 
+## [v1.5.1] — Launch Auto-Updater (GitHub Releases)
+### Added
+- **Automatic Update Check & Download on Every Launch (`AppUpdateManager` + `MainActivity`):** Checks `github.com/muhammad3245/spoofer` Releases on startup, downloads newer `.apk` releases automatically with live progress, and launches the Android update installer (with `FileProvider` + `REQUEST_INSTALL_PACKAGES`).
+- **Auto-Update Toggle & Manual Check (`SettingsScreen`):** Added **Auto-Update on Every Launch** switch and **Check for Updates Now** button under **Miscellaneous & Diagnostics**.
+
+---
+
 ## [v1.5.0] — Smart Hold-Until-Leave, Arrive-By Planner, Home/Work Pins, Watchdog & Auto-Resume
 ### Added
 - **Wait at Origin Until Leave Time (`Hold Until Leave`):** Stays parked inside your starting building/origin until the exact leave time before starting the walk leg to your bus stop/station (with a **`Leave Origin & Walk Now`** shortcut).
