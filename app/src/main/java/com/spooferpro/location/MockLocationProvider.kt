@@ -191,11 +191,19 @@ class MockLocationProvider
             bearing: Float = 0f,
             speed: Float = 0f,
         ) {
+            if (!latitude.isFinite() || !longitude.isFinite() ||
+                latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+            ) {
+                return
+            }
             if (!isProviderAdded) {
                 if (!addTestProvider()) return
             }
 
             val normalizedBearing = normalizeBearing(bearing)
+            val safeAccuracy = if (accuracy.isFinite() && accuracy > 0f) accuracy else DEFAULT_ACCURACY_M
+            val safeAltitude = if (altitude.isFinite()) altitude else DEFAULT_ALTITUDE_M
+            val safeSpeed = if (speed.isFinite() && speed >= 0f) speed else 0f
             val now = System.currentTimeMillis()
             val elapsedNanos = SystemClock.elapsedRealtimeNanos()
 
@@ -205,10 +213,10 @@ class MockLocationProvider
                         provider = provider,
                         latitude = latitude,
                         longitude = longitude,
-                        accuracy = accuracy,
-                        altitude = altitude,
+                        accuracy = safeAccuracy,
+                        altitude = safeAltitude,
                         bearing = normalizedBearing,
-                        speed = speed,
+                        speed = safeSpeed,
                         timeMs = now,
                         elapsedNanos = elapsedNanos,
                     )
@@ -229,10 +237,10 @@ class MockLocationProvider
                         provider = LocationManager.GPS_PROVIDER,
                         latitude = latitude,
                         longitude = longitude,
-                        accuracy = accuracy,
-                        altitude = altitude,
+                        accuracy = safeAccuracy,
+                        altitude = safeAltitude,
                         bearing = normalizedBearing,
-                        speed = speed,
+                        speed = safeSpeed,
                         timeMs = now,
                         elapsedNanos = elapsedNanos,
                     )
@@ -245,10 +253,10 @@ class MockLocationProvider
                             provider = LocationManager.GPS_PROVIDER,
                             latitude = latitude,
                             longitude = longitude,
-                            accuracy = accuracy,
-                            altitude = altitude,
+                            accuracy = safeAccuracy,
+                            altitude = safeAltitude,
                             bearing = normalizedBearing,
-                            speed = speed,
+                            speed = safeSpeed,
                             timeMs = now,
                             elapsedNanos = elapsedNanos,
                         )
@@ -305,6 +313,7 @@ class MockLocationProvider
             private const val DEFAULT_ALTITUDE_M = 350.0
 
             fun normalizeBearing(bearing: Float): Float {
+                if (!bearing.isFinite()) return 0f
                 val mod = bearing % 360f
                 return if (mod < 0f) mod + 360f else mod
             }

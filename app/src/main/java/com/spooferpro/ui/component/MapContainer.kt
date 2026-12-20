@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -156,7 +157,9 @@ private fun GoogleMapContainer(
                 isMyLocationEnabled = fineLocationGranted,
                 mapStyleOptions =
                     if (isDarkMap) {
-                        MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style_dark)
+                        runCatching {
+                            MapStyleOptions.loadRawResourceStyle(context, R.raw.map_style_dark)
+                        }.getOrNull()
                     } else {
                         null
                     },
@@ -196,11 +199,13 @@ private fun GoogleMapContainer(
                     )
                 }
                 leg.boardingStop?.let { stop ->
-                    Marker(
-                        state = rememberMarkerState(position = stop.location),
-                        title = "Board ${leg.lineShortName ?: leg.mode.label}: ${stop.name}",
-                        icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
-                    )
+                    key("board_${leg.lineShortName}_${stop.stopId}_${stop.location.latitude}_${stop.location.longitude}") {
+                        Marker(
+                            state = rememberMarkerState(position = stop.location),
+                            title = "Board ${leg.lineShortName ?: leg.mode.label}: ${stop.name}",
+                            icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE),
+                        )
+                    }
                 }
             }
         } else if (routePreview.isNotEmpty()) {
@@ -212,12 +217,14 @@ private fun GoogleMapContainer(
         }
 
         liveVehicles.forEach { v ->
-            Marker(
-                state = rememberMarkerState(key = v.tripId, position = v.currentPosition),
-                title = "${v.mode.label} ${v.routeShortName}",
-                snippet = "${v.fromStopName} -> ${v.toStopName}",
-                icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN),
-            )
+            key(v.tripId) {
+                Marker(
+                    state = rememberMarkerState(key = v.tripId, position = v.currentPosition),
+                    title = "${v.mode.label} ${v.routeShortName}",
+                    snippet = "${v.fromStopName} -> ${v.toStopName}",
+                    icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN),
+                )
+            }
         }
 
         currentSpoofedLocation?.let { loc ->
@@ -277,6 +284,20 @@ private fun OsmMapContainer(
             ColorMatrixColorFilter(matrix)
         }
 
+    val mapEventsOverlay =
+        remember {
+            MapEventsOverlay(
+                object : MapEventsReceiver {
+                    override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
+                        p?.let { latestOnMapClick(LatLng(it.latitude, it.longitude)) }
+                        return true
+                    }
+
+                    override fun longPressHelper(p: GeoPoint?): Boolean = false
+                },
+            )
+        }
+
     val mapView =
         remember {
             MapView(context).apply {
@@ -285,8 +306,20 @@ private fun OsmMapContainer(
                 zoomController.setVisibility(org.osmdroid.views.CustomZoomButtonsController.Visibility.NEVER)
                 controller.setZoom(2.5)
                 controller.setCenter(GeoPoint(20.0, 0.0))
+                overlays.add(mapEventsOverlay)
             }
         }
+
+    val routeAndMarkerOverlays = remember { mutableListOf<org.osmdroid.views.overlay.Overlay>() }
+    val pulseOverlay = remember { OsmPolygon(mapView) }
+    val spoofMarker =
+        remember {
+            OsmMarker(mapView).apply {
+                title = "Spoofed Location"
+                setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+            }
+        }
+    var lastSpoofColorArgb by remember { mutableStateOf<Int?>(null) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer =
@@ -315,136 +348,142 @@ private fun OsmMapContainer(
         }
     }
 
+    LaunchedEffect(
+        originLatLng,
+        targetLatLng,
+        routePreview,
+        selectedTransitItinerary,
+        liveVehicles,
+        primaryColor,
+    ) {
+        mapView.overlays.removeAll(routeAndMarkerOverlays.toSet())
+        routeAndMarkerOverlays.clear()
+
+        if (selectedTransitItinerary != null) {
+            selectedTransitItinerary.legs.forEach { leg ->
+                if (leg.polyline.size >= 2) {
+                    val legColor = parseLegColor(leg.mode, leg.colorHex, primaryColor).toArgb()
+                    val line =
+                        OsmPolyline(mapView).apply {
+                            setPoints(leg.polyline.map { GeoPoint(it.latitude, it.longitude) })
+                            outlinePaint.color = legColor
+                            outlinePaint.strokeWidth = if (leg.mode == TransitLegMode.WALK) 9f else 14f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                        }
+                    routeAndMarkerOverlays.add(line)
+                }
+                leg.boardingStop?.let { stop ->
+                    routeAndMarkerOverlays.add(
+                        OsmMarker(mapView).apply {
+                            position = GeoPoint(stop.location.latitude, stop.location.longitude)
+                            title = "Board ${leg.lineShortName ?: leg.mode.label}: ${stop.name}"
+                            setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                            icon = createDotDrawable(AndroidColor.parseColor("#38BDF8"), 22)
+                        },
+                    )
+                }
+            }
+        } else if (routePreview.size >= 2) {
+            val line =
+                OsmPolyline(mapView).apply {
+                    setPoints(routePreview.map { GeoPoint(it.latitude, it.longitude) })
+                    outlinePaint.color = primaryColor.toArgb()
+                    outlinePaint.strokeWidth = 12f
+                    outlinePaint.strokeCap = Paint.Cap.ROUND
+                    outlinePaint.strokeJoin = Paint.Join.ROUND
+                }
+            routeAndMarkerOverlays.add(line)
+        }
+
+        originLatLng?.let { orig ->
+            routeAndMarkerOverlays.add(
+                OsmMarker(mapView).apply {
+                    position = GeoPoint(orig.latitude, orig.longitude)
+                    title = "Origin"
+                    setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                    icon = createDotDrawable(AndroidColor.parseColor("#22C55E"), 28)
+                },
+            )
+        }
+
+        targetLatLng?.let { dest ->
+            routeAndMarkerOverlays.add(
+                OsmMarker(mapView).apply {
+                    position = GeoPoint(dest.latitude, dest.longitude)
+                    title = "Destination"
+                    isDraggable = true
+                    setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                    icon = createDotDrawable(AndroidColor.parseColor("#EF4444"), 32)
+                    setOnMarkerDragListener(
+                        object : OsmMarker.OnMarkerDragListener {
+                            override fun onMarkerDrag(marker: OsmMarker?) = Unit
+
+                            override fun onMarkerDragStart(marker: OsmMarker?) = Unit
+
+                            override fun onMarkerDragEnd(marker: OsmMarker?) {
+                                marker?.position?.let {
+                                    latestOnTargetDragged(LatLng(it.latitude, it.longitude))
+                                }
+                            }
+                        },
+                    )
+                },
+            )
+        }
+
+        liveVehicles.forEach { v ->
+            routeAndMarkerOverlays.add(
+                OsmMarker(mapView).apply {
+                    position = GeoPoint(v.currentPosition.latitude, v.currentPosition.longitude)
+                    title = "${v.mode.label} ${v.routeShortName}: ${v.fromStopName} -> ${v.toStopName}"
+                    setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
+                    val hex =
+                        v.colorHex?.let {
+                            val normalized = if (it.startsWith("#")) it else "#$it"
+                            runCatching { AndroidColor.parseColor(normalized) }.getOrNull()
+                        } ?: AndroidColor.parseColor("#0EA5E9")
+                    icon = createDotDrawable(hex, 24)
+                },
+            )
+        }
+
+        // Insert routes/markers right after mapEventsOverlay so spoof marker stays on top
+        val insertIdx = if (mapView.overlays.isNotEmpty()) 1 else 0
+        mapView.overlays.addAll(insertIdx, routeAndMarkerOverlays)
+        mapView.invalidate()
+    }
+
+    LaunchedEffect(currentSpoofedLocation, pulseRadius, primaryColor) {
+        val spoof = currentSpoofedLocation
+        if (spoof == null) {
+            mapView.overlays.remove(pulseOverlay)
+            mapView.overlays.remove(spoofMarker)
+        } else {
+            val center = GeoPoint(spoof.latitude, spoof.longitude)
+            val colorArgb = primaryColor.toArgb()
+            pulseOverlay.points = OsmPolygon.pointsAsCircle(center, pulseRadius.toDouble().coerceAtLeast(15.0))
+            pulseOverlay.fillPaint.color = primaryColor.copy(alpha = 0.22f).toArgb()
+            pulseOverlay.outlinePaint.color = colorArgb
+            pulseOverlay.outlinePaint.strokeWidth = 4f
+            spoofMarker.position = center
+            if (lastSpoofColorArgb != colorArgb) {
+                spoofMarker.icon = createDotDrawable(colorArgb, 30)
+                lastSpoofColorArgb = colorArgb
+            }
+            if (pulseOverlay !in mapView.overlays) {
+                mapView.overlays.add(pulseOverlay)
+            }
+            if (spoofMarker !in mapView.overlays) {
+                mapView.overlays.add(spoofMarker)
+            }
+        }
+        mapView.invalidate()
+    }
+
     AndroidView(
         factory = { mapView },
         modifier = modifier,
-        update = { mv ->
-            mv.overlays.clear()
-
-            mv.overlays.add(
-                MapEventsOverlay(
-                    object : MapEventsReceiver {
-                        override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
-                            p?.let { latestOnMapClick(LatLng(it.latitude, it.longitude)) }
-                            return true
-                        }
-
-                        override fun longPressHelper(p: GeoPoint?): Boolean = false
-                    },
-                ),
-            )
-
-            if (selectedTransitItinerary != null) {
-                selectedTransitItinerary.legs.forEach { leg ->
-                    if (leg.polyline.size >= 2) {
-                        val legColor = parseLegColor(leg.mode, leg.colorHex, primaryColor).toArgb()
-                        val line =
-                            OsmPolyline(mv).apply {
-                                setPoints(leg.polyline.map { GeoPoint(it.latitude, it.longitude) })
-                                outlinePaint.color = legColor
-                                outlinePaint.strokeWidth = if (leg.mode == TransitLegMode.WALK) 9f else 14f
-                                outlinePaint.strokeCap = Paint.Cap.ROUND
-                                outlinePaint.strokeJoin = Paint.Join.ROUND
-                            }
-                        mv.overlays.add(line)
-                    }
-                    leg.boardingStop?.let { stop ->
-                        mv.overlays.add(
-                            OsmMarker(mv).apply {
-                                position = GeoPoint(stop.location.latitude, stop.location.longitude)
-                                title = "Board ${leg.lineShortName ?: leg.mode.label}: ${stop.name}"
-                                setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                                icon = createDotDrawable(AndroidColor.parseColor("#38BDF8"), 22)
-                            },
-                        )
-                    }
-                }
-            } else if (routePreview.size >= 2) {
-                val line =
-                    OsmPolyline(mv).apply {
-                        setPoints(routePreview.map { GeoPoint(it.latitude, it.longitude) })
-                        outlinePaint.color = primaryColor.toArgb()
-                        outlinePaint.strokeWidth = 12f
-                        outlinePaint.strokeCap = Paint.Cap.ROUND
-                        outlinePaint.strokeJoin = Paint.Join.ROUND
-                    }
-                mv.overlays.add(line)
-            }
-
-            originLatLng?.let { orig ->
-                mv.overlays.add(
-                    OsmMarker(mv).apply {
-                        position = GeoPoint(orig.latitude, orig.longitude)
-                        title = "Origin"
-                        setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                        icon = createDotDrawable(AndroidColor.parseColor("#22C55E"), 28)
-                    },
-                )
-            }
-
-            targetLatLng?.let { dest ->
-                mv.overlays.add(
-                    OsmMarker(mv).apply {
-                        position = GeoPoint(dest.latitude, dest.longitude)
-                        title = "Destination"
-                        isDraggable = true
-                        setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                        icon = createDotDrawable(AndroidColor.parseColor("#EF4444"), 32)
-                        setOnMarkerDragListener(
-                            object : OsmMarker.OnMarkerDragListener {
-                                override fun onMarkerDrag(marker: OsmMarker?) = Unit
-
-                                override fun onMarkerDragStart(marker: OsmMarker?) = Unit
-
-                                override fun onMarkerDragEnd(marker: OsmMarker?) {
-                                    marker?.position?.let {
-                                        latestOnTargetDragged(LatLng(it.latitude, it.longitude))
-                                    }
-                                }
-                            },
-                        )
-                    },
-                )
-            }
-
-            liveVehicles.forEach { v ->
-                mv.overlays.add(
-                    OsmMarker(mv).apply {
-                        position = GeoPoint(v.currentPosition.latitude, v.currentPosition.longitude)
-                        title = "${v.mode.label} ${v.routeShortName}: ${v.fromStopName} -> ${v.toStopName}"
-                        setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                        val hex =
-                            v.colorHex?.let {
-                                val normalized = if (it.startsWith("#")) it else "#$it"
-                                runCatching { AndroidColor.parseColor(normalized) }.getOrNull()
-                            } ?: AndroidColor.parseColor("#0EA5E9")
-                        icon = createDotDrawable(hex, 24)
-                    },
-                )
-            }
-
-            currentSpoofedLocation?.let { spoof ->
-                val center = GeoPoint(spoof.latitude, spoof.longitude)
-                val pulseCircle =
-                    OsmPolygon(mv).apply {
-                        points = OsmPolygon.pointsAsCircle(center, pulseRadius.toDouble().coerceAtLeast(15.0))
-                        fillPaint.color = primaryColor.copy(alpha = 0.22f).toArgb()
-                        outlinePaint.color = primaryColor.toArgb()
-                        outlinePaint.strokeWidth = 4f
-                    }
-                mv.overlays.add(pulseCircle)
-                mv.overlays.add(
-                    OsmMarker(mv).apply {
-                        position = center
-                        title = "Spoofed Location"
-                        setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                        icon = createDotDrawable(primaryColor.toArgb(), 30)
-                    },
-                )
-            }
-
-            mv.invalidate()
-        },
     )
 }
 

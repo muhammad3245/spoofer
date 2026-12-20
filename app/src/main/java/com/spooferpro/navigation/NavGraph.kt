@@ -1,5 +1,11 @@
 package com.spooferpro.navigation
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -10,6 +16,8 @@ import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.ui.screen.HistoryScreen
 import com.spooferpro.ui.screen.MapScreen
 import com.spooferpro.ui.screen.SettingsScreen
+import com.spooferpro.ui.theme.LocalIosFeelEnabled
+import com.spooferpro.ui.theme.LocalReducedMotion
 import com.spooferpro.viewmodel.MapViewModel
 import com.spooferpro.viewmodel.SpoofViewModel
 
@@ -20,12 +28,59 @@ object Routes {
 }
 
 @Composable
-fun NavGraph() {
+fun NavGraph(maskCoordinates: Boolean = false) {
     val navController = rememberNavController()
+    val iosFeel = LocalIosFeelEnabled.current
+    val reducedMotion = LocalReducedMotion.current
+    val appleEase = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+    val enterDur =
+        when {
+            reducedMotion -> 0
+            iosFeel -> 320
+            else -> 220
+        }
+    val exitDur =
+        when {
+            reducedMotion -> 0
+            iosFeel -> 260
+            else -> 180
+        }
 
     NavHost(
         navController = navController,
         startDestination = Routes.MAP,
+        enterTransition = {
+            if (reducedMotion) {
+                fadeIn(tween(0))
+            } else {
+                slideInHorizontally(tween(enterDur, easing = appleEase)) { it / 3 } +
+                    fadeIn(tween(enterDur))
+            }
+        },
+        exitTransition = {
+            if (reducedMotion) {
+                fadeOut(tween(0))
+            } else {
+                slideOutHorizontally(tween(exitDur, easing = appleEase)) { -it / 5 } +
+                    fadeOut(tween(exitDur))
+            }
+        },
+        popEnterTransition = {
+            if (reducedMotion) {
+                fadeIn(tween(0))
+            } else {
+                slideInHorizontally(tween(enterDur, easing = appleEase)) { -it / 5 } +
+                    fadeIn(tween(enterDur))
+            }
+        },
+        popExitTransition = {
+            if (reducedMotion) {
+                fadeOut(tween(0))
+            } else {
+                slideOutHorizontally(tween(exitDur, easing = appleEase)) { it / 3 } +
+                    fadeOut(tween(exitDur))
+            }
+        },
     ) {
         composable(Routes.MAP) { entry ->
             val mapViewModel: MapViewModel = hiltViewModel()
@@ -70,6 +125,7 @@ fun NavGraph() {
                         ?.set("history_address", entry.destinationName)
                     navController.popBackStack()
                 },
+                maskCoordinates = maskCoordinates,
             )
         }
     }

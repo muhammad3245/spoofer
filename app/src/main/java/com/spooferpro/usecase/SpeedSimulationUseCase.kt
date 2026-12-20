@@ -25,11 +25,16 @@ class SpeedSimulationUseCase
         private var progressAlongSegment = 0.0
         private var lastBearing = 0f
         private var stopAndGoActive = false
+        private var adaptiveRoadSpeed = true
         private var pauseRemainingMs = 0L
         private var pausedAtVertex = mutableSetOf<Int>()
         private var intersectionVertices = emptySet<Int>()
         private var turnDegreesByVertex: Map<Int, Float> = emptyMap()
         private var smoothedSpeedScale = 0.35
+        private var rampElapsedMs = 0L
+        private var rampFromScale = 0.35
+        private var rampTargetScale = 1.0
+        private var straightCruiseMeters = 0.0
         private var pauseIsRedLight = false
         private var stepPhaseAccumRad = 0.0
         private var walkWavePhaseRad = 0.0
@@ -56,26 +61,31 @@ class SpeedSimulationUseCase
             destination: LatLng,
             transportMode: TransportMode = TransportMode.CAR,
             stopAndGoEnabled: Boolean = false,
+            adaptiveRoadSpeedEnabled: Boolean = true,
         ): RouteInfo {
             val route = directionsRepo.getRoute(origin, destination, transportMode)
             activeTransportMode = transportMode
-            initializePolyline(route.polyline, stopAndGoEnabled, route.elevations)
+            initializePolyline(route.polyline, stopAndGoEnabled, route.elevations, adaptiveRoadSpeedEnabled)
             return route
         }
 
+        @Synchronized
         fun initializeCustomPolyline(
             polyline: List<LatLng>,
             stopAndGoEnabled: Boolean = false,
             customElevations: List<Double> = emptyList(),
+            adaptiveRoadSpeedEnabled: Boolean = true,
         ) {
             activeTransportMode = TransportMode.WALK
-            initializePolyline(polyline, stopAndGoEnabled, customElevations)
+            initializePolyline(polyline, stopAndGoEnabled, customElevations, adaptiveRoadSpeedEnabled)
         }
 
+        @Synchronized
         private fun initializePolyline(
             polyline: List<LatLng>,
             stopAndGoEnabled: Boolean,
             routeElevations: List<Double>,
+            adaptiveRoadSpeedEnabled: Boolean = true,
         ) {
             polylinePoints = polyline
             elevations = if (routeElevations.size == polyline.size) routeElevations else emptyList()
@@ -85,11 +95,17 @@ class SpeedSimulationUseCase
             stepPhaseAccumRad = 0.0
             walkWavePhaseRad = 0.0
             distSinceOrganicPause = 0.0
+            straightCruiseMeters = 0.0
             nextOrganicPauseThreshold = kotlin.random.Random.nextDouble(180.0, 320.0)
             stopAndGoActive = stopAndGoEnabled
+            adaptiveRoadSpeed = adaptiveRoadSpeedEnabled
             pauseRemainingMs = 0L
             pauseIsRedLight = false
-            smoothedSpeedScale = if (activeTransportMode == TransportMode.WALK) 0.55 else 0.30
+            val initialScale = if (activeTransportMode == TransportMode.WALK) 0.55 else 0.30
+            smoothedSpeedScale = initialScale
+            rampFromScale = initialScale
+            rampTargetScale = initialScale
+            rampElapsedMs = 0L
             pausedAtVertex.clear()
             turnDegreesByVertex = detectTurns(polylinePoints)
             intersectionVertices = detectIntersections(polylinePoints, turnDegreesByVertex)
@@ -101,16 +117,24 @@ class SpeedSimulationUseCase
                 }
         }
 
+        @Synchronized
         fun tick(
             distanceThisTickMeters: Float,
             deltaMs: Long = 500L,
         ): MovementResult? {
             if (currentSegmentIndex >= polylinePoints.lastIndex) return null
+            val safeDistanceTick = if (distanceThisTickMeters.isFinite() && distanceThisTickMeters >= 0f) distanceThisTickMeters else 0f
+            val safeDeltaMs = deltaMs.coerceAtLeast(1L)
 
             if (stopAndGoActive && pauseRemainingMs > 0L) {
-                pauseRemainingMs = (pauseRemainingMs - deltaMs).coerceAtLeast(0L)
+                pauseRemainingMs = (pauseRemainingMs - safeDeltaMs).coerceAtLeast(0L)
                 if (pauseRemainingMs == 0L) {
-                    smoothedSpeedScale = if (activeTransportMode == TransportMode.WALK) 0.45 else 0.22
+                    val resumeScale = if (activeTransportMode == TransportMode.WALK) 0.45 else 0.22
+                    smoothedSpeedScale = resumeScale
+                    rampFromScale = resumeScale
+                    rampTargetScale = resumeScale
+                    rampElapsedMs = 0L
+                    straightCruiseMeters = 0.0
                 }
                 val pos = polylinePoints[currentSegmentIndex]
                 val alt = sampleElevation(currentSegmentIndex, 0.0)
@@ -127,31 +151,39 @@ class SpeedSimulationUseCase
                 )
             }
 
-            stepPhaseAccumRad += (deltaMs / 1000.0) * 5.8
-            walkWavePhaseRad += (deltaMs / 1000.0) * 0.42
+            stepPhaseAccumRad += (safeDeltaMs / 1000.0) * 5.8
+            walkWavePhaseRad += (safeDeltaMs / 1000.0) * 0.42
             val (slopeScale, activeStairPhase) = currentSlopeInfo()
-            val targetMotionScale = computeTargetMotionScale(distanceThisTickMeters)
-            val rampRate =
-                if (targetMotionScale < smoothedSpeedScale) {
-                    (deltaMs / 1200.0).coerceIn(0.18, 0.75) // Smooth braking
-                } else {
-                    val accelTimeMs = if (activeTransportMode == TransportMode.WALK) 1600.0 else 3600.0
-                    (deltaMs / accelTimeMs).coerceIn(0.10, 0.50) // Natural acceleration
-                }
+            val targetMotionScale = computeTargetMotionScale(safeDistanceTick)
             smoothedSpeedScale =
-                if (distanceThisTickMeters >= 80f) {
+                if (safeDistanceTick >= 80f) {
                     1.0
+                } else if (adaptiveRoadSpeed) {
+                    updateSCurveSpeedScale(targetMotionScale, safeDeltaMs)
                 } else {
+                    val rampRate =
+                        if (targetMotionScale < smoothedSpeedScale) {
+                            (safeDeltaMs / 1200.0).coerceIn(0.18, 0.75)
+                        } else {
+                            val accelTimeMs = if (activeTransportMode == TransportMode.WALK) 1600.0 else 3600.0
+                            (safeDeltaMs / accelTimeMs).coerceIn(0.10, 0.50)
+                        }
                     smoothedSpeedScale + (targetMotionScale - smoothedSpeedScale) * rampRate
                 }
             val walkWave =
-                if (activeTransportMode == TransportMode.WALK && distanceThisTickMeters < 80f) {
+                if (activeTransportMode == TransportMode.WALK && safeDistanceTick < 80f) {
                     (1.0 + 0.09 * sin(walkWavePhaseRad) + 0.04 * sin(walkWavePhaseRad * 2.3)).coerceIn(0.86, 1.14)
                 } else {
                     1.0
                 }
-            val effectiveScale = (slopeScale * smoothedSpeedScale * walkWave).coerceIn(0.22, 1.14)
-            var remainingMeters = (distanceThisTickMeters.toDouble() * effectiveScale).coerceAtLeast(0.0)
+            val maxScaleCap =
+                if (adaptiveRoadSpeed && activeTransportMode == TransportMode.CAR) {
+                    1.35
+                } else {
+                    1.14
+                }
+            val effectiveScale = (slopeScale * smoothedSpeedScale * walkWave).coerceIn(0.22, maxScaleCap)
+            var remainingMeters = (safeDistanceTick.toDouble() * effectiveScale).coerceAtLeast(0.0)
 
             while (remainingMeters > 0 && currentSegmentIndex < polylinePoints.lastIndex) {
                 val segStart = polylinePoints[currentSegmentIndex]
@@ -168,13 +200,14 @@ class SpeedSimulationUseCase
                     progressAlongSegment += remainingMeters
                     totalDistanceTraveled += remainingMeters
                     distSinceOrganicPause += remainingMeters
+                    straightCruiseMeters += remainingMeters
                     val fraction = (progressAlongSegment / segLength).coerceIn(0.0, 1.0)
                     val position = interpolate(segStart, segEnd, fraction)
                     val segBearing = calculateBearing(segStart, segEnd)
                     lastBearing = easeBearing(lastBearing, segBearing)
                     if (stopAndGoActive &&
                         activeTransportMode == TransportMode.WALK &&
-                        distanceThisTickMeters < 80f &&
+                        safeDistanceTick < 80f &&
                         distSinceOrganicPause >= nextOrganicPauseThreshold
                     ) {
                         distSinceOrganicPause = 0.0
@@ -196,6 +229,7 @@ class SpeedSimulationUseCase
                     remainingMeters -= remainingInSeg
                     totalDistanceTraveled += remainingInSeg
                     distSinceOrganicPause += remainingInSeg
+                    straightCruiseMeters += remainingInSeg
                     lastBearing = easeBearing(lastBearing, calculateBearing(segStart, segEnd))
                     currentSegmentIndex++
                     progressAlongSegment = 0.0
@@ -203,6 +237,12 @@ class SpeedSimulationUseCase
                         // Carry corner momentum loss right through the apex
                         val cornerFloor = cornerFactorForTurn(turnDeg)
                         smoothedSpeedScale = smoothedSpeedScale.coerceAtMost(cornerFloor)
+                        rampFromScale = smoothedSpeedScale
+                        rampTargetScale = smoothedSpeedScale
+                        rampElapsedMs = 0L
+                        if (turnDeg >= 25f) {
+                            straightCruiseMeters = 0.0
+                        }
                     }
                     if (stopAndGoActive &&
                         currentSegmentIndex < polylinePoints.lastIndex &&
@@ -246,6 +286,7 @@ class SpeedSimulationUseCase
             )
         }
 
+        @Synchronized
         fun reverseAndRestart() {
             if (polylinePoints.size < 2) return
             polylinePoints = polylinePoints.reversed()
@@ -256,25 +297,81 @@ class SpeedSimulationUseCase
             progressAlongSegment = 0.0
             pauseRemainingMs = 0L
             pauseIsRedLight = false
-            smoothedSpeedScale = if (activeTransportMode == TransportMode.WALK) 0.55 else 0.30
+            val initialScale = if (activeTransportMode == TransportMode.WALK) 0.55 else 0.30
+            smoothedSpeedScale = initialScale
+            rampFromScale = initialScale
+            rampTargetScale = initialScale
+            rampElapsedMs = 0L
+            straightCruiseMeters = 0.0
             pausedAtVertex.clear()
             turnDegreesByVertex = detectTurns(polylinePoints)
             intersectionVertices = detectIntersections(polylinePoints, turnDegreesByVertex)
             lastBearing = normalizeBearing(calculateBearing(polylinePoints[0], polylinePoints[1]))
         }
 
+        private fun updateSCurveSpeedScale(
+            targetMotionScale: Double,
+            deltaMs: Long,
+        ): Double {
+            if (kotlin.math.abs(targetMotionScale - rampTargetScale) > 0.04) {
+                rampFromScale = smoothedSpeedScale
+                rampTargetScale = targetMotionScale
+                rampElapsedMs = 0L
+            }
+            val durationMs =
+                if (rampTargetScale < rampFromScale) {
+                    1500.0
+                } else {
+                    when (activeTransportMode) {
+                        TransportMode.WALK -> 1800.0
+                        TransportMode.BIKE -> 2800.0
+                        TransportMode.CAR -> 4200.0
+                    }
+                }
+            rampElapsedMs = (rampElapsedMs + deltaMs).coerceAtMost(durationMs.toLong())
+            val t = (rampElapsedMs / durationMs).coerceIn(0.0, 1.0)
+            // Quintic S-curve (6t^5 - 15t^4 + 10t^3): zero jerk at launch & arrival
+            val sCurve = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+            return rampFromScale + (rampTargetScale - rampFromScale) * sCurve
+        }
+
+        private fun straightRunAheadMeters(): Double {
+            if (currentSegmentIndex >= polylinePoints.lastIndex) return 0.0
+            var dist =
+                distanceBetween(polylinePoints[currentSegmentIndex], polylinePoints[currentSegmentIndex + 1]) - progressAlongSegment
+            var vIdx = currentSegmentIndex + 1
+            while (vIdx < polylinePoints.lastIndex && dist < 1200.0) {
+                val turnDeg = turnDegreesByVertex[vIdx] ?: 0f
+                if (turnDeg >= 25f) break
+                dist += distanceBetween(polylinePoints[vIdx], polylinePoints[vIdx + 1])
+                vIdx++
+            }
+            return dist.coerceAtLeast(0.0)
+        }
+
         private fun computeTargetMotionScale(requestedTickMeters: Float): Double {
             if (requestedTickMeters >= 80f || currentSegmentIndex >= polylinePoints.lastIndex) return 1.0
             val lookAheadWindowM =
                 when (activeTransportMode) {
-                    TransportMode.CAR -> 30.0
+                    TransportMode.CAR -> 40.0
                     TransportMode.BIKE -> 18.0
                     TransportMode.WALK -> 8.0
                 }
             var distAhead =
                 distanceBetween(polylinePoints[currentSegmentIndex], polylinePoints[currentSegmentIndex + 1]) - progressAlongSegment
             var vIdx = currentSegmentIndex + 1
-            var targetScale = 1.0
+            var targetScale =
+                if (adaptiveRoadSpeed && activeTransportMode == TransportMode.CAR) {
+                    val straightAhead = straightRunAheadMeters()
+                    when {
+                        straightAhead >= 450.0 && straightCruiseMeters >= 120.0 -> 1.30
+                        straightAhead >= 320.0 -> 1.18
+                        straightAhead <= 110.0 -> 0.90
+                        else -> 1.0
+                    }
+                } else {
+                    1.0
+                }
             while (vIdx <= polylinePoints.lastIndex && distAhead <= lookAheadWindowM) {
                 val proximity = (distAhead / lookAheadWindowM).coerceIn(0.0, 1.0)
                 if (vIdx == polylinePoints.lastIndex) {
@@ -289,7 +386,8 @@ class SpeedSimulationUseCase
                 distAhead += distanceBetween(polylinePoints[vIdx], polylinePoints[vIdx + 1])
                 vIdx++
             }
-            return targetScale.coerceIn(0.32, 1.0)
+            val maxCap = if (adaptiveRoadSpeed && activeTransportMode == TransportMode.CAR) 1.32 else 1.0
+            return targetScale.coerceIn(0.32, maxCap)
         }
 
         private fun cornerFactorForTurn(turnDeg: Float): Double =
@@ -412,9 +510,11 @@ class SpeedSimulationUseCase
                 val sinLat = sin(dLat / 2)
                 val sinLng = sin(dLng / 2)
                 val aVal =
-                    sinLat * sinLat + cos(Math.toRadians(a.latitude)) *
-                        cos(Math.toRadians(b.latitude)) * sinLng * sinLng
-                return EARTH_RADIUS * 2 * atan2(sqrt(aVal), sqrt(1 - aVal))
+                    (
+                        sinLat * sinLat + cos(Math.toRadians(a.latitude)) *
+                            cos(Math.toRadians(b.latitude)) * sinLng * sinLng
+                    ).coerceIn(0.0, 1.0)
+                return EARTH_RADIUS * 2 * atan2(sqrt(aVal), sqrt(1.0 - aVal))
             }
 
             fun calculateBearing(
@@ -430,6 +530,7 @@ class SpeedSimulationUseCase
             }
 
             private fun normalizeBearing(bearing: Float): Float {
+                if (!bearing.isFinite()) return 0f
                 val mod = bearing % 360f
                 return if (mod < 0f) mod + 360f else mod
             }

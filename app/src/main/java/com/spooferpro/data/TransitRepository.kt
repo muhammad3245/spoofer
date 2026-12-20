@@ -14,6 +14,7 @@ import com.spooferpro.model.TransitLeg
 import com.spooferpro.model.TransitLegMode
 import com.spooferpro.model.TransitStop
 import com.spooferpro.model.TransportMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -48,18 +49,23 @@ class TransitRepository
             arrivalEpochSec: Long? = null,
         ): List<TransitItinerary> =
             withContext(Dispatchers.IO) {
+                if (!isValidCoord(origin.latitude, origin.longitude) ||
+                    !isValidCoord(destination.latitude, destination.longitude)
+                ) {
+                    throw IOException("Invalid origin or destination coordinates")
+                }
                 if (haversineMeters(origin, destination) < 20.0) {
                     throw IOException("Origin and destination are too close for transit")
                 }
 
-                val savedApiKey = runCatching { prefs.googleMapsApiKey.first() }.getOrDefault("")
+                val savedApiKey = runSuspendCatching { prefs.googleMapsApiKey.first() }.getOrDefault("")
                 val apiKey = savedApiKey.ifBlank { BuildConfig.MAPS_API_KEY }
 
                 coroutineScope {
                     val googleApiDeferred =
                         async {
                             if (apiKey.isNotBlank()) {
-                                runCatching {
+                                runSuspendCatching {
                                     fetchGoogleDirectionsApiTransit(origin, destination, apiKey, departureEpochSec, arrivalEpochSec)
                                 }.getOrDefault(emptyList())
                             } else {
@@ -69,7 +75,7 @@ class TransitRepository
                     val googleWebDeferred =
                         async {
                             if (departureEpochSec == null && arrivalEpochSec == null) {
-                                runCatching { fetchGoogleMapsLiveTransit(origin, destination) }.getOrDefault(emptyList())
+                                runSuspendCatching { fetchGoogleMapsLiveTransit(origin, destination) }.getOrDefault(emptyList())
                             } else {
                                 emptyList()
                             }
@@ -79,7 +85,7 @@ class TransitRepository
                             val depHint =
                                 arrivalEpochSec?.let { (it - 2400L).coerceAtLeast(System.currentTimeMillis() / 1000L) }
                                     ?: departureEpochSec
-                            runCatching { fetchCatenaryEdelweissTransit(origin, destination, depHint) }.getOrDefault(emptyList())
+                            runSuspendCatching { fetchCatenaryEdelweissTransit(origin, destination, depHint) }.getOrDefault(emptyList())
                         }
 
                     val rawResult =
@@ -100,7 +106,7 @@ class TransitRepository
                                 }
                                 edelweissRoutes.isNotEmpty() -> edelweissRoutes
                                 else ->
-                                    runCatching {
+                                    runSuspendCatching {
                                         fetchTransitousTransit(origin, destination, departureEpochSec, arrivalEpochSec)
                                     }.getOrDefault(emptyList())
                             }
@@ -141,11 +147,11 @@ class TransitRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val root = gson.fromJson(body, JsonObject::class.java) ?: return emptyList()
-                if (root.get("status")?.asString != "OK") return emptyList()
+                val root = parseJsonObject(body) ?: return emptyList()
+                if (root.get("status").asStringOrNull() != "OK") return emptyList()
                 val routes = root.getAsJsonArray("routes") ?: return emptyList()
                 return routes.mapIndexedNotNull { idx, elem ->
-                    parseGoogleApiRoute(idx, elem.asJsonObject)
+                    elem.asObjectOrNull()?.let { parseGoogleApiRoute(idx, it) }
                 }
             }
         }
@@ -154,54 +160,58 @@ class TransitRepository
             index: Int,
             routeObj: JsonObject,
         ): TransitItinerary? {
-            val legObj = routeObj.getAsJsonArray("legs")?.firstOrNull()?.asJsonObject ?: return null
+            val legObj = routeObj.getAsJsonArray("legs")?.firstOrNull().asObjectOrNull() ?: return null
             val steps = legObj.getAsJsonArray("steps") ?: return null
-            val durationSec = legObj.getAsJsonObject("duration")?.get("value")?.asInt ?: 0
-            val distanceM = legObj.getAsJsonObject("distance")?.get("value")?.asInt ?: 0
-            val startSec = legObj.getAsJsonObject("departure_time")?.get("value")?.asLong ?: (System.currentTimeMillis() / 1000)
-            val endSec = legObj.getAsJsonObject("arrival_time")?.get("value")?.asLong ?: (startSec + durationSec)
-            val fareText = routeObj.getAsJsonObject("fare")?.get("text")?.asString
+            val durationSec = legObj.get("duration").asObjectOrNull()?.get("value").asIntOrNull() ?: 0
+            val distanceM = legObj.get("distance").asObjectOrNull()?.get("value").asIntOrNull() ?: 0
+            val startSec = legObj.get("departure_time").asObjectOrNull()?.get("value").asLongOrNull() ?: (System.currentTimeMillis() / 1000)
+            val endSec = legObj.get("arrival_time").asObjectOrNull()?.get("value").asLongOrNull() ?: (startSec + durationSec)
+            val fareText = routeObj.get("fare").asObjectOrNull()?.get("text").asStringOrNull()
 
             val legs =
                 steps.mapNotNull { stepElem ->
-                    val step = stepElem.asJsonObject
-                    val travelMode = step.get("travel_mode")?.asString ?: "WALKING"
-                    val stepPoly = step.getAsJsonObject("polyline")?.get("points")?.asString.orEmpty()
+                    val step = stepElem.asObjectOrNull() ?: return@mapNotNull null
+                    val travelMode = step.get("travel_mode").asStringOrNull() ?: "WALKING"
+                    val stepPoly = step.get("polyline").asObjectOrNull()?.get("points").asStringOrNull().orEmpty()
                     val decoded = PolylineDecoder.decode(stepPoly, 5)
-                    val stepDist = step.getAsJsonObject("distance")?.get("value")?.asInt ?: 0
-                    val stepDur = step.getAsJsonObject("duration")?.get("value")?.asInt ?: 0
+                    val stepDist = step.get("distance").asObjectOrNull()?.get("value").asIntOrNull() ?: 0
+                    val stepDur = step.get("duration").asObjectOrNull()?.get("value").asIntOrNull() ?: 0
 
                     if (travelMode == "TRANSIT") {
-                        val td = step.getAsJsonObject("transit_details")
-                        val line = td?.getAsJsonObject("line")
-                        val vehicleType = line?.getAsJsonObject("vehicle")?.get("type")?.asString.orEmpty()
+                        val td = step.get("transit_details").asObjectOrNull()
+                        val line = td?.get("line").asObjectOrNull()
+                        val vehicleType = line?.get("vehicle").asObjectOrNull()?.get("type").asStringOrNull().orEmpty()
                         val mode = mapGoogleVehicleType(vehicleType)
-                        val depStop = td?.getAsJsonObject("departure_stop")
-                        val arrStop = td?.getAsJsonObject("arrival_stop")
-                        val depLoc = depStop?.getAsJsonObject("location")
-                        val arrLoc = arrStop?.getAsJsonObject("location")
-                        val depEpoch = td?.getAsJsonObject("departure_time")?.get("value")?.asLong ?: startSec
-                        val arrEpoch = td?.getAsJsonObject("arrival_time")?.get("value")?.asLong ?: (depEpoch + stepDur)
-                        val agency = line?.getAsJsonArray("agencies")?.firstOrNull()?.asJsonObject?.get("name")?.asString
+                        val depStop = td?.get("departure_stop").asObjectOrNull()
+                        val arrStop = td?.get("arrival_stop").asObjectOrNull()
+                        val depLoc = depStop?.get("location").asObjectOrNull()
+                        val arrLoc = arrStop?.get("location").asObjectOrNull()
+                        val depLat = depLoc?.get("lat").asDoubleOrNull()
+                        val depLng = depLoc?.get("lng").asDoubleOrNull()
+                        val arrLat = arrLoc?.get("lat").asDoubleOrNull()
+                        val arrLng = arrLoc?.get("lng").asDoubleOrNull()
+                        val depEpoch = td?.get("departure_time").asObjectOrNull()?.get("value").asLongOrNull() ?: startSec
+                        val arrEpoch = td?.get("arrival_time").asObjectOrNull()?.get("value").asLongOrNull() ?: (depEpoch + stepDur)
+                        val agency = line?.getAsJsonArray("agencies")?.firstOrNull().asObjectOrNull()?.get("name").asStringOrNull()
 
                         TransitLeg(
                             mode = mode,
-                            lineShortName = line?.get("short_name")?.asString ?: line?.get("name")?.asString,
-                            lineName = line?.get("name")?.asString,
-                            headsign = td?.get("headsign")?.asString,
+                            lineShortName = line?.get("short_name").asStringOrNull() ?: line?.get("name").asStringOrNull(),
+                            lineName = line?.get("name").asStringOrNull(),
+                            headsign = td?.get("headsign").asStringOrNull(),
                             agencyName = agency,
-                            colorHex = line?.get("color")?.asString,
-                            textColorHex = line?.get("text_color")?.asString,
+                            colorHex = line?.get("color").asStringOrNull(),
+                            textColorHex = line?.get("text_color").asStringOrNull(),
                             durationSeconds = stepDur,
                             distanceMeters = stepDist,
                             startEpochSec = depEpoch,
                             endEpochSec = arrEpoch,
                             isRealTime = true,
                             boardingStop =
-                                if (depLoc != null) {
+                                if (depLat != null && depLng != null && isValidCoord(depLat, depLng)) {
                                     TransitStop(
-                                        name = depStop.get("name")?.asString ?: "Boarding Stop",
-                                        location = LatLng(depLoc.get("lat").asDouble, depLoc.get("lng").asDouble),
+                                        name = depStop?.get("name").asStringOrNull() ?: "Boarding Stop",
+                                        location = LatLng(depLat, depLng),
                                         departureEpochSec = depEpoch,
                                         isRealTime = true,
                                     )
@@ -209,10 +219,10 @@ class TransitRepository
                                     null
                                 },
                             alightingStop =
-                                if (arrLoc != null) {
+                                if (arrLat != null && arrLng != null && isValidCoord(arrLat, arrLng)) {
                                     TransitStop(
-                                        name = arrStop.get("name")?.asString ?: "Alighting Stop",
-                                        location = LatLng(arrLoc.get("lat").asDouble, arrLoc.get("lng").asDouble),
+                                        name = arrStop?.get("name").asStringOrNull() ?: "Alighting Stop",
+                                        location = LatLng(arrLat, arrLng),
                                         arrivalEpochSec = arrEpoch,
                                         isRealTime = true,
                                     )
@@ -290,7 +300,7 @@ class TransitRepository
                 }
 
             val cleanJson = if (rawJson.startsWith(")]}'")) rawJson.substring(4) else rawJson
-            val root = gson.fromJson(cleanJson, JsonArray::class.java) ?: return emptyList()
+            val root = parseJsonArray(cleanJson) ?: return emptyList()
             val routes = root.getOrNull(0)?.asArrayOrNull()?.getOrNull(1)?.asArrayOrNull() ?: return emptyList()
 
             return routes.mapIndexedNotNull { index, routeElem ->
@@ -488,7 +498,7 @@ class TransitRepository
                         val end = leg.polyline.lastOrNull()
                         if (start != null && end != null && haversineMeters(start, end) > 25.0) {
                             val snapped =
-                                runCatching {
+                                runSuspendCatching {
                                     directionsRepo.getRoute(start, end, TransportMode.WALK)
                                 }.getOrNull()
                             if (snapped != null && snapped.polyline.isNotEmpty()) {
@@ -513,7 +523,7 @@ class TransitRepository
                             val start = leg.polyline.first()
                             val end = leg.polyline.last()
                             val snapped =
-                                runCatching {
+                                runSuspendCatching {
                                     directionsRepo.getRoute(start, end, TransportMode.CAR).polyline
                                 }.getOrNull()
                             if (!snapped.isNullOrEmpty()) {
@@ -600,10 +610,10 @@ class TransitRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val root = gson.fromJson(body, JsonObject::class.java) ?: return emptyList()
+                val root = parseJsonObject(body) ?: return emptyList()
                 val itineraries = root.getAsJsonArray("itineraries") ?: return emptyList()
                 return itineraries.mapIndexedNotNull { idx, elem ->
-                    parseEdelweissItinerary("cat-$idx", "Catenary GTFS-RT", elem.asJsonObject)
+                    elem.asObjectOrNull()?.let { parseEdelweissItinerary("cat-$idx", "Catenary GTFS-RT", it) }
                 }
             }
         }
@@ -633,10 +643,10 @@ class TransitRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val root = gson.fromJson(body, JsonObject::class.java) ?: return emptyList()
+                val root = parseJsonObject(body) ?: return emptyList()
                 val itineraries = root.getAsJsonArray("itineraries") ?: return emptyList()
                 return itineraries.mapIndexedNotNull { idx, elem ->
-                    parseEdelweissItinerary("tr-$idx", "Transitous GTFS-RT", elem.asJsonObject)
+                    elem.asObjectOrNull()?.let { parseEdelweissItinerary("tr-$idx", "Transitous GTFS-RT", it) }
                 }
             }
         }
@@ -646,50 +656,50 @@ class TransitRepository
             source: String,
             obj: JsonObject,
         ): TransitItinerary? {
-            val startIso = obj.get("startTime")?.asString ?: return null
-            val endIso = obj.get("endTime")?.asString ?: return null
+            val startIso = obj.get("startTime").asStringOrNull() ?: return null
+            val endIso = obj.get("endTime").asStringOrNull() ?: return null
             val startEpoch = parseIsoEpoch(startIso)
             val endEpoch = parseIsoEpoch(endIso)
-            val duration = obj.get("duration")?.asInt ?: (endEpoch - startEpoch).toInt().coerceAtLeast(60)
-            val transfers = obj.get("transfers")?.asInt ?: 0
+            val duration = obj.get("duration").asIntOrNull() ?: (endEpoch - startEpoch).toInt().coerceAtLeast(60)
+            val transfers = obj.get("transfers").asIntOrNull() ?: 0
             val legsJson = obj.getAsJsonArray("legs") ?: return null
 
             val legs =
                 legsJson.mapNotNull { legElem ->
-                    val l = legElem.asJsonObject
-                    val modeStr = l.get("mode")?.asString ?: "WALK"
+                    val l = legElem.asObjectOrNull() ?: return@mapNotNull null
+                    val modeStr = l.get("mode").asStringOrNull() ?: "WALK"
                     val mode = mapGtfsMode(modeStr)
-                    val lStart = l.get("startTime")?.asString?.let { parseIsoEpoch(it) } ?: startEpoch
-                    val lEnd = l.get("endTime")?.asString?.let { parseIsoEpoch(it) } ?: endEpoch
-                    val lDur = l.get("duration")?.asInt ?: (lEnd - lStart).toInt().coerceAtLeast(30)
+                    val lStart = l.get("startTime").asStringOrNull()?.let { parseIsoEpoch(it) } ?: startEpoch
+                    val lEnd = l.get("endTime").asStringOrNull()?.let { parseIsoEpoch(it) } ?: endEpoch
+                    val lDur = l.get("duration").asIntOrNull() ?: (lEnd - lStart).toInt().coerceAtLeast(30)
 
-                    val geom = l.getAsJsonObject("legGeometry")
-                    val pts = geom?.get("points")?.asString.orEmpty()
-                    val precision = geom?.get("precision")?.asInt ?: 6
+                    val geom = l.get("legGeometry").asObjectOrNull()
+                    val pts = geom?.get("points").asStringOrNull().orEmpty()
+                    val precision = geom?.get("precision").asIntOrNull() ?: 6
                     val polyline = PolylineDecoder.decode(pts, precision)
 
-                    val fromObj = l.getAsJsonObject("from")
-                    val toObj = l.getAsJsonObject("to")
+                    val fromObj = l.get("from").asObjectOrNull()
+                    val toObj = l.get("to").asObjectOrNull()
                     val boarding = parseGtfsStop(fromObj, true)
                     val alighting = parseGtfsStop(toObj, false)
                     val inter =
                         l.getAsJsonArray("intermediateStops")?.mapNotNull {
-                            parseGtfsStop(it.asJsonObject, false)
+                            parseGtfsStop(it.asObjectOrNull(), false)
                         }.orEmpty()
 
-                    val serviceDep = l.getAsJsonObject("ServiceDeparture")
-                    val estDep = serviceDep?.get("EstimatedTime")?.asString
-                    val schedDep = serviceDep?.get("TimetabledTime")?.asString
+                    val serviceDep = l.get("ServiceDeparture").asObjectOrNull()
+                    val estDep = serviceDep?.get("EstimatedTime").asStringOrNull()
+                    val schedDep = serviceDep?.get("TimetabledTime").asStringOrNull()
                     val delayMin =
                         if (estDep != null && schedDep != null) {
                             ((parseIsoEpoch(estDep) - parseIsoEpoch(schedDep)) / 60L).toInt()
                         } else {
                             null
                         }
-                    val isRt = l.get("realTime")?.asBoolean == true || estDep != null
+                    val isRt = l.get("realTime").asBooleanOrNull() == true || estDep != null
 
                     val dist =
-                        l.get("distance")?.asInt
+                        l.get("distance").asIntOrNull()
                             ?: computePolylineDistance(polyline).toInt()
 
                     val normalizedPolyline =
@@ -743,9 +753,10 @@ class TransitRepository
             isDeparture: Boolean,
         ): TransitStop? {
             if (obj == null) return null
-            val lat = obj.get("lat")?.asDouble ?: return null
-            val lon = obj.get("lon")?.asDouble ?: return null
-            val name = obj.get("name")?.asStringOrNull() ?: "Stop"
+            val lat = obj.get("lat").asDoubleOrNull() ?: return null
+            val lon = obj.get("lon").asDoubleOrNull() ?: return null
+            if (!isValidCoord(lat, lon)) return null
+            val name = obj.get("name").asStringOrNull() ?: "Stop"
             val code = obj.get("stopCode")?.asStringOrNull()
             val stopId = obj.get("stopId")?.asStringOrNull()
             val arr = obj.get("arrival")?.asStringOrNull()?.let { parseIsoEpoch(it) }
@@ -841,6 +852,7 @@ class TransitRepository
             val arr = elem?.asArrayOrNull() ?: return null
             val lat = arr.getOrNull(2)?.asDoubleOrNull() ?: return null
             val lng = arr.getOrNull(3)?.asDoubleOrNull() ?: return null
+            if (!isValidCoord(lat, lng)) return null
             return LatLng(lat, lng)
         }
 
@@ -862,8 +874,12 @@ class TransitRepository
             val dLng = Math.toRadians(b.longitude - a.longitude)
             val sinLat = sin(dLat / 2)
             val sinLng = sin(dLng / 2)
-            val aVal = sinLat * sinLat + cos(Math.toRadians(a.latitude)) * cos(Math.toRadians(b.latitude)) * sinLng * sinLng
-            return r * 2 * atan2(sqrt(aVal), sqrt(1 - aVal))
+            val aVal =
+                (
+                    sinLat * sinLat + cos(Math.toRadians(a.latitude)) *
+                        cos(Math.toRadians(b.latitude)) * sinLng * sinLng
+                ).coerceIn(0.0, 1.0)
+            return r * 2 * atan2(sqrt(aVal), sqrt(1.0 - aVal))
         }
 
         suspend fun getNearbyStops(
@@ -883,14 +899,15 @@ class TransitRepository
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("Nearby stops error ${response.code}")
                     val body = response.body?.string() ?: return@withContext emptyList()
-                    val arr = gson.fromJson(body, JsonArray::class.java) ?: return@withContext emptyList()
+                    val arr = parseJsonArray(body) ?: return@withContext emptyList()
                     arr.mapNotNull { elem ->
-                        val obj = elem.asJsonObject
-                        val id = obj.get("stopId")?.asStringOrNull() ?: return@mapNotNull null
-                        val name = obj.get("name")?.asStringOrNull() ?: return@mapNotNull null
-                        val lat = obj.get("lat")?.asDoubleOrNull() ?: return@mapNotNull null
-                        val lon = obj.get("lon")?.asDoubleOrNull() ?: return@mapNotNull null
-                        val code = obj.get("stopCode")?.asStringOrNull()
+                        val obj = elem.asObjectOrNull() ?: return@mapNotNull null
+                        val id = obj.get("stopId").asStringOrNull() ?: return@mapNotNull null
+                        val name = obj.get("name").asStringOrNull() ?: return@mapNotNull null
+                        val lat = obj.get("lat").asDoubleOrNull() ?: return@mapNotNull null
+                        val lon = obj.get("lon").asDoubleOrNull() ?: return@mapNotNull null
+                        if (!isValidCoord(lat, lon)) return@mapNotNull null
+                        val code = obj.get("stopCode").asStringOrNull()
                         val modes =
                             obj.getAsJsonArray("modes")?.mapNotNull { m ->
                                 m.asStringOrNull()?.let { mapGtfsMode(it) }
@@ -917,25 +934,25 @@ class TransitRepository
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext emptyList()
                     val body = response.body?.string() ?: return@withContext emptyList()
-                    val root = gson.fromJson(body, JsonObject::class.java) ?: return@withContext emptyList()
+                    val root = parseJsonObject(body) ?: return@withContext emptyList()
                     val list = root.getAsJsonArray("stopTimes") ?: return@withContext emptyList()
                     list.mapNotNull { elem ->
-                        val obj = elem.asJsonObject
-                        val route = obj.get("routeShortName")?.asStringOrNull() ?: return@mapNotNull null
-                        val headsign = obj.get("headsign")?.asStringOrNull() ?: "Transit"
-                        val place = obj.getAsJsonObject("place")
+                        val obj = elem.asObjectOrNull() ?: return@mapNotNull null
+                        val route = obj.get("routeShortName").asStringOrNull() ?: return@mapNotNull null
+                        val headsign = obj.get("headsign").asStringOrNull() ?: "Transit"
+                        val place = obj.get("place").asObjectOrNull()
                         val depIso =
-                            place?.get("departure")?.asStringOrNull()
-                                ?: place?.get("arrival")?.asStringOrNull()
+                            place?.get("departure").asStringOrNull()
+                                ?: place?.get("arrival").asStringOrNull()
                                 ?: return@mapNotNull null
                         val schedIso =
-                            place.get("scheduledDeparture")?.asStringOrNull()
-                                ?: place.get("scheduledArrival")?.asStringOrNull()
+                            place?.get("scheduledDeparture").asStringOrNull()
+                                ?: place?.get("scheduledArrival").asStringOrNull()
                         val depEpoch = parseIsoEpoch(depIso)
                         val schedEpoch = schedIso?.let { parseIsoEpoch(it) } ?: depEpoch
                         val delayMin = ((depEpoch - schedEpoch) / 60L).toInt()
-                        val realTime = obj.get("realTime")?.asBoolean == true
-                        val tripId = obj.get("tripId")?.asStringOrNull()
+                        val realTime = obj.get("realTime").asBooleanOrNull() == true
+                        val tripId = obj.get("tripId").asStringOrNull()
                         NearbyDeparture(
                             routeShortName = route,
                             headsign = headsign,
@@ -970,27 +987,28 @@ class TransitRepository
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("Live vehicles error ${response.code}")
                     val body = response.body?.string() ?: return@withContext emptyList()
-                    val arr = gson.fromJson(body, JsonArray::class.java) ?: return@withContext emptyList()
+                    val arr = parseJsonArray(body) ?: return@withContext emptyList()
                     val nowEpoch = now.epochSecond
                     val seenTrips = HashSet<String>()
                     val vehicles = mutableListOf<LiveTransitVehicle>()
                     for (elem in arr) {
-                        val obj = elem.asJsonObject
-                        val mode = mapGtfsMode(obj.get("mode")?.asStringOrNull() ?: "BUS")
+                        val obj = elem.asObjectOrNull() ?: continue
+                        val mode = mapGtfsMode(obj.get("mode").asStringOrNull() ?: "BUS")
                         if (!mode.isTransit) continue
-                        val tripObj = obj.getAsJsonArray("trips")?.getOrNull(0)?.asJsonObject ?: continue
-                        val tripId = tripObj.get("tripId")?.asStringOrNull() ?: continue
-                        val routeShort = tripObj.get("routeShortName")?.asStringOrNull() ?: mode.label
-                        val fromObj = obj.getAsJsonObject("from") ?: continue
-                        val toObj = obj.getAsJsonObject("to") ?: continue
-                        val fromLat = fromObj.get("lat")?.asDoubleOrNull() ?: continue
-                        val fromLon = fromObj.get("lon")?.asDoubleOrNull() ?: continue
-                        val toLat = toObj.get("lat")?.asDoubleOrNull() ?: continue
-                        val toLon = toObj.get("lon")?.asDoubleOrNull() ?: continue
-                        val fromName = fromObj.get("name")?.asStringOrNull() ?: "Stop"
-                        val toName = toObj.get("name")?.asStringOrNull() ?: "Next Stop"
-                        val depEpoch = obj.get("departure")?.asStringOrNull()?.let { parseIsoEpoch(it) } ?: nowEpoch
-                        val arrEpoch = obj.get("arrival")?.asStringOrNull()?.let { parseIsoEpoch(it) } ?: (depEpoch + 120)
+                        val tripObj = obj.getAsJsonArray("trips")?.getOrNull(0).asObjectOrNull() ?: continue
+                        val tripId = tripObj.get("tripId").asStringOrNull() ?: continue
+                        val routeShort = tripObj.get("routeShortName").asStringOrNull() ?: mode.label
+                        val fromObj = obj.get("from").asObjectOrNull() ?: continue
+                        val toObj = obj.get("to").asObjectOrNull() ?: continue
+                        val fromLat = fromObj.get("lat").asDoubleOrNull() ?: continue
+                        val fromLon = fromObj.get("lon").asDoubleOrNull() ?: continue
+                        val toLat = toObj.get("lat").asDoubleOrNull() ?: continue
+                        val toLon = toObj.get("lon").asDoubleOrNull() ?: continue
+                        if (!isValidCoord(fromLat, fromLon) || !isValidCoord(toLat, toLon)) continue
+                        val fromName = fromObj.get("name").asStringOrNull() ?: "Stop"
+                        val toName = toObj.get("name").asStringOrNull() ?: "Next Stop"
+                        val depEpoch = obj.get("departure").asStringOrNull()?.let { parseIsoEpoch(it) } ?: nowEpoch
+                        val arrEpoch = obj.get("arrival").asStringOrNull()?.let { parseIsoEpoch(it) } ?: (depEpoch + 120)
                         val span = (arrEpoch - depEpoch).coerceAtLeast(1L).toDouble()
                         val frac = ((nowEpoch - depEpoch) / span).coerceIn(0.0, 1.0)
                         val curLat = fromLat + (toLat - fromLat) * frac
@@ -1014,7 +1032,7 @@ class TransitRepository
                                 toStopName = toName,
                                 currentPosition = LatLng(curLat, curLng),
                                 bearing = bearing,
-                                colorHex = obj.get("routeColor")?.asStringOrNull(),
+                                colorHex = obj.get("routeColor").asStringOrNull(),
                                 departureEpochSec = depEpoch,
                                 arrivalEpochSec = arrEpoch,
                             ),
@@ -1036,7 +1054,7 @@ class TransitRepository
                 okHttpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext null
                     val body = response.body?.string() ?: return@withContext null
-                    val root = gson.fromJson(body, JsonObject::class.java) ?: return@withContext null
+                    val root = parseJsonObject(body) ?: return@withContext null
                     val parsed = parseEdelweissItinerary("live-$tripId", "Catenary / Transitous Live", root) ?: return@withContext null
                     val mainLeg = parsed.legs.firstOrNull { it.mode.isTransit } ?: parsed.legs.firstOrNull() ?: return@withContext null
 
@@ -1069,7 +1087,10 @@ class TransitRepository
                     val legsOut = mutableListOf<TransitLeg>()
                     val firstBoard = trimmedLeg.boardingStop?.location ?: trimmedLeg.polyline.firstOrNull()
                     if (walkOrigin != null && firstBoard != null && haversineMeters(walkOrigin, firstBoard) > 25.0) {
-                        val walkRoute = runCatching { directionsRepo.getRoute(walkOrigin, firstBoard, TransportMode.WALK) }.getOrNull()
+                        val walkRoute =
+                            runSuspendCatching {
+                                directionsRepo.getRoute(walkOrigin, firstBoard, TransportMode.WALK)
+                            }.getOrNull()
                         if (walkRoute != null && walkRoute.polyline.size >= 2) {
                             legsOut.add(
                                 TransitLeg(
@@ -1101,20 +1122,20 @@ class TransitRepository
                     val encoded = java.net.URLEncoder.encode(tripId, "UTF-8")
                     val url = "https://api.transitous.org/api/v1/trip?tripId=$encoded"
                     val request = Request.Builder().url(url).header("User-Agent", "SpooferProAndroid/1.4").build()
-                    runCatching {
+                    runSuspendCatching {
                         okHttpClient.newCall(request).execute().use { resp ->
                             if (!resp.isSuccessful) return@use null
                             val body = resp.body?.string() ?: return@use null
-                            val root = gson.fromJson(body, JsonObject::class.java) ?: return@use null
+                            val root = parseJsonObject(body) ?: return@use null
                             val leg =
                                 root.getAsJsonArray("legs")
                                     ?.firstOrNull()
-                                    ?.asJsonObject
+                                    .asObjectOrNull()
                                     ?: return@use null
                             val depEpoch =
-                                leg.get("startTime")?.asStringOrNull()?.let { parseIsoEpoch(it) }
+                                leg.get("startTime").asStringOrNull()?.let { parseIsoEpoch(it) }
                                     ?: return@use null
-                            val schedDep = leg.get("scheduledStartTime")?.asStringOrNull()?.let { parseIsoEpoch(it) }
+                            val schedDep = leg.get("scheduledStartTime").asStringOrNull()?.let { parseIsoEpoch(it) }
                             val delayMin =
                                 if (schedDep != null) ((depEpoch - schedDep) / 60L).toInt() else 0
                             depEpoch to delayMin
@@ -1123,7 +1144,7 @@ class TransitRepository
                 }
 
                 if (!stopId.isNullOrBlank()) {
-                    val departures = runCatching { getStopDepartures(stopId) }.getOrDefault(emptyList())
+                    val departures = runSuspendCatching { getStopDepartures(stopId) }.getOrDefault(emptyList())
                     val matching =
                         if (!lineShortName.isNullOrBlank()) {
                             departures.firstOrNull { it.routeShortName.equals(lineShortName, ignoreCase = true) }
@@ -1137,19 +1158,79 @@ class TransitRepository
                 null
             }
 
+        private suspend inline fun <T> runSuspendCatching(crossinline block: suspend () -> T): Result<T> {
+            return try {
+                Result.success(block())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+        private fun parseJsonObject(body: String): JsonObject? =
+            try {
+                gson.fromJson(body, JsonObject::class.java)
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun parseJsonArray(body: String): JsonArray? =
+            try {
+                gson.fromJson(body, JsonArray::class.java)
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun isValidCoord(
+            lat: Double,
+            lon: Double,
+        ): Boolean = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+
         private fun JsonElement?.asArrayOrNull(): JsonArray? = if (this != null && isJsonArray) asJsonArray else null
+
+        private fun JsonElement?.asObjectOrNull(): JsonObject? = if (this != null && isJsonObject) asJsonObject else null
 
         private fun JsonArray.getOrNull(index: Int): JsonElement? = if (index in 0 until size()) get(index) else null
 
         private fun JsonElement?.asStringOrNull(): String? =
-            if (this != null && isJsonPrimitive && asJsonPrimitive.isString) asString else null
+            if (this != null && !isJsonNull && isJsonPrimitive && asJsonPrimitive.isString) asString else null
 
-        private fun JsonElement?.asIntOrNull(): Int? = if (this != null && isJsonPrimitive && asJsonPrimitive.isNumber) asInt else null
+        private fun JsonElement?.asBooleanOrNull(): Boolean? =
+            if (this != null && !isJsonNull && isJsonPrimitive && asJsonPrimitive.isBoolean) asBoolean else null
 
-        private fun JsonElement?.asLongOrNull(): Long? = if (this != null && isJsonPrimitive && asJsonPrimitive.isNumber) asLong else null
+        private fun JsonElement?.asIntOrNull(): Int? =
+            if (this != null && !isJsonNull && isJsonPrimitive && asJsonPrimitive.isNumber) {
+                try {
+                    asInt
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
 
-        private fun JsonElement?.asDoubleOrNull(): Double? =
-            if (this != null && isJsonPrimitive && asJsonPrimitive.isNumber) asDouble else null
+        private fun JsonElement?.asLongOrNull(): Long? =
+            if (this != null && !isJsonNull && isJsonPrimitive && asJsonPrimitive.isNumber) {
+                try {
+                    asLong
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+
+        private fun JsonElement?.asDoubleOrNull(): Double? {
+            if (this == null || isJsonNull || !isJsonPrimitive || !asJsonPrimitive.isNumber) return null
+            val v =
+                try {
+                    asDouble
+                } catch (_: Exception) {
+                    null
+                }
+            return v?.takeIf { it.isFinite() }
+        }
 
         companion object {
             private const val DESKTOP_UA =

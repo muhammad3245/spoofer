@@ -3,6 +3,7 @@ package com.spooferpro.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 
 class ScheduledSpoofReceiver : BroadcastReceiver() {
     override fun onReceive(
@@ -18,6 +19,9 @@ class ScheduledSpoofReceiver : BroadcastReceiver() {
                 putExtra(MockLocationService.EXTRA_ROUTINE_ID, routineId)
                 putExtra(MockLocationService.EXTRA_LABEL, label)
             }
-        context.startForegroundService(serviceIntent)
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent)
+        } catch (_: Exception) {
+        }
     }
 }

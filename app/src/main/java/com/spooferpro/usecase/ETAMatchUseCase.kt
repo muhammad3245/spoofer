@@ -2,6 +2,7 @@ package com.spooferpro.usecase
 
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.DirectionsRepository
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -39,6 +40,8 @@ class ETAMatchUseCase
                 val eta =
                     try {
                         directionsRepo.getETA(point, destination)
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (_: Exception) {
                         continue
                     }
@@ -52,6 +55,8 @@ class ETAMatchUseCase
             val matchedETA =
                 try {
                     directionsRepo.getETA(bestMatch, destination)
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
                     realETA
                 }
@@ -66,6 +71,8 @@ class ETAMatchUseCase
             val matchedRoute =
                 try {
                     directionsRepo.getRoute(bestMatch, destination)
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
                     route
                 }
@@ -109,6 +116,8 @@ class ETAMatchUseCase
                 totalLength += segmentLengths[i]
             }
 
+            if (totalLength <= 0.0) return emptyList()
+
             val step = totalLength / (numSamples + 1)
             val samples = mutableListOf<LatLng>()
             var accumulated = 0.0
@@ -123,7 +132,8 @@ class ETAMatchUseCase
                 if (segIdx >= segmentLengths.size) break
 
                 val remaining = target - accumulated
-                val fraction = (remaining / segmentLengths[segIdx]).coerceIn(0.0, 1.0)
+                val segLen = segmentLengths[segIdx]
+                val fraction = if (segLen <= 0.001) 0.0 else (remaining / segLen).coerceIn(0.0, 1.0)
                 val lat =
                     polyline[segIdx].latitude +
                         (polyline[segIdx + 1].latitude - polyline[segIdx].latitude) * fraction

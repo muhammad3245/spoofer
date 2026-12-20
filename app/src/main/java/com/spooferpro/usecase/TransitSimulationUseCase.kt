@@ -61,9 +61,12 @@ class TransitSimulationUseCase
         private var stepPhaseRad: Double = 0.0
         private var walkWavePhaseRad: Double = 0.0
 
-        val totalDistance: Double get() = totalRouteDistance
-        val remainingDistance: Double get() = (totalRouteDistance - distanceTraveled).coerceAtLeast(0.0)
+        val totalDistance: Double
+            @Synchronized get() = totalRouteDistance
+        val remainingDistance: Double
+            @Synchronized get() = (totalRouteDistance - distanceTraveled).coerceAtLeast(0.0)
 
+        @Synchronized
         fun initialize(
             selectedItinerary: TransitItinerary,
             multiplier: Float = 1f,
@@ -103,7 +106,7 @@ class TransitSimulationUseCase
             visitedIntermediateStops.clear()
             lastBearing = 0f
             distanceTraveled = 0.0
-            speedMultiplier = multiplier.coerceIn(1f, 20f)
+            speedMultiplier = if (multiplier.isFinite()) multiplier.coerceIn(1f, 20f) else 1f
             timingMode = mode
             simClockEpochSec = currentEpochSec.toDouble()
             holdingAtOriginUntilEpoch = null
@@ -161,10 +164,12 @@ class TransitSimulationUseCase
             }
         }
 
+        @Synchronized
         fun updateSpeedMultiplier(multiplier: Float) {
-            speedMultiplier = multiplier.coerceIn(1f, 20f)
+            speedMultiplier = if (multiplier.isFinite()) multiplier.coerceIn(1f, 20f) else 1f
         }
 
+        @Synchronized
         fun updateTimingMode(newMode: TransitTimingMode) {
             if (timingMode == newMode) return
             timingMode = newMode
@@ -193,6 +198,7 @@ class TransitSimulationUseCase
             }
         }
 
+        @Synchronized
         fun confirmBoardVehicle() {
             if (holdingAtOriginUntilEpoch != null) {
                 holdingAtOriginUntilEpoch = null
@@ -212,6 +218,7 @@ class TransitSimulationUseCase
             }
         }
 
+        @Synchronized
         fun consumeTransferAdaptRequest(): TransferAdaptRequest? {
             val legIdx = pendingTransferAdaptFromLeg ?: return null
             pendingTransferAdaptFromLeg = null
@@ -229,6 +236,7 @@ class TransitSimulationUseCase
             )
         }
 
+        @Synchronized
         fun replaceRemainingTransitLegs(
             afterLegIndex: Int,
             newTailLegs: List<TransitLeg>,
@@ -251,6 +259,7 @@ class TransitSimulationUseCase
                 )
         }
 
+        @Synchronized
         fun applyScheduleUpdate(
             legIndex: Int,
             updatedDepartureEpochSec: Long,
@@ -276,6 +285,7 @@ class TransitSimulationUseCase
             }
         }
 
+        @Synchronized
         fun currentWaitPollingTarget(): WaitPollingTarget? {
             val leg = legs.getOrNull(currentLegIdx) ?: return null
             if (!leg.mode.isTransit) return null
@@ -289,6 +299,7 @@ class TransitSimulationUseCase
             )
         }
 
+        @Synchronized
         fun reverseAndRestart() {
             if (legs.isEmpty()) return
             legs =
@@ -315,20 +326,21 @@ class TransitSimulationUseCase
             visitedIntermediateStops.clear()
         }
 
+        @Synchronized
         fun tick(deltaMs: Long): TransitTickResult? {
+            val safeDeltaMs = deltaMs.coerceAtLeast(1L)
+            while (currentLegIdx < legs.size && legs[currentLegIdx].polyline.size < 2) {
+                advanceToNextLeg(legs[currentLegIdx])
+            }
             if (legs.isEmpty() || currentLegIdx >= legs.size) return null
 
-            val simDeltaMs = (deltaMs * speedMultiplier).toLong().coerceAtLeast(deltaMs)
+            val simDeltaMs = (safeDeltaMs * speedMultiplier).toLong().coerceAtLeast(safeDeltaMs)
             simClockEpochSec += (simDeltaMs / 1000.0)
             stepPhaseRad += (simDeltaMs / 1000.0) * 5.6
             walkWavePhaseRad += (simDeltaMs / 1000.0) * 0.42
 
             val leg = legs[currentLegIdx]
             val pts = leg.polyline
-            if (pts.size < 2) {
-                advanceToNextLeg(leg)
-                return tick(deltaMs)
-            }
 
             // 0. Optional pre-walk hold at origin until itinerary leave time
             val originHoldTarget = holdingAtOriginUntilEpoch
@@ -512,7 +524,7 @@ class TransitSimulationUseCase
                 }
 
             val effectiveSpeedMps = (baseSpeedMps * speedMultiplier).toFloat()
-            var remainingMeters = effectiveSpeedMps * (deltaMs / 1000.0)
+            var remainingMeters = effectiveSpeedMps * (safeDeltaMs / 1000.0)
 
             while (remainingMeters > 0 && currentPointIdx < pts.lastIndex) {
                 val segStart = pts[currentPointIdx]
@@ -888,6 +900,7 @@ class TransitSimulationUseCase
         }
 
         private fun normalizeBearing(bearing: Float): Float {
+            if (!bearing.isFinite()) return 0f
             val mod = bearing % 360f
             return if (mod < 0f) mod + 360f else mod
         }

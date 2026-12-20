@@ -1,6 +1,7 @@
 package com.spooferpro.ui.component
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,12 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.PlaceSuggestion
+import com.spooferpro.ui.theme.LocalIosFeelEnabled
+import com.spooferpro.ui.theme.LocalSpooferColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -63,6 +67,8 @@ fun LocationInputField(
             unfocusedContainerColor = Color.Transparent,
         ),
 ) {
+    val spooferColors = LocalSpooferColors.current
+    val iosFeel = LocalIosFeelEnabled.current
     val scope = rememberCoroutineScope()
     var suggestions by remember { mutableStateOf<List<PlaceSuggestion>>(emptyList()) }
     var isFocused by remember { mutableStateOf(false) }
@@ -82,6 +88,8 @@ fun LocationInputField(
                             isSearching = true
                             try {
                                 suggestions = onSearch(newValue)
+                            } catch (ce: CancellationException) {
+                                throw ce
                             } catch (_: Exception) {
                                 suggestions = emptyList()
                             } finally {
@@ -93,7 +101,14 @@ fun LocationInputField(
                     isSearching = false
                 }
             },
-            placeholder = { Text(placeholder) },
+            placeholder = {
+                Text(
+                    text = placeholder,
+                    color = spooferColors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             singleLine = true,
             leadingIcon = leadingIcon,
             trailingIcon = {
@@ -102,6 +117,7 @@ fun LocationInputField(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
+                            color = spooferColors.accent,
                         )
                         Spacer(Modifier.width(4.dp))
                     }
@@ -116,6 +132,7 @@ fun LocationInputField(
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = "Clear",
+                                tint = spooferColors.textSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -141,10 +158,11 @@ fun LocationInputField(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                tonalElevation = 4.dp,
-                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(if (iosFeel) 14.dp else 10.dp),
+                color = spooferColors.cardElevated,
+                border = BorderStroke(0.75.dp, spooferColors.border),
+                tonalElevation = if (iosFeel) 0.dp else 4.dp,
+                shadowElevation = if (iosFeel) 6.dp else 4.dp,
             ) {
                 Column(
                     modifier =
@@ -171,7 +189,7 @@ fun LocationInputField(
                                 Icon(
                                     Icons.Default.Place,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = spooferColors.accent,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -181,7 +199,7 @@ fun LocationInputField(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = spooferColors.textPrimary,
                                 )
                                 if (place.locality.isNotBlank()) {
                                     Text(
@@ -189,13 +207,13 @@ fun LocationInputField(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = spooferColors.textSecondary,
                                     )
                                 }
                             }
                         }
                         if (idx < suggestions.lastIndex) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            CupertinoDivider(startIndent = 40.dp)
                         }
                     }
                 }

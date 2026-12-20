@@ -92,10 +92,12 @@ class RoutineRepository
             hour: Int,
             minute: Int,
         ): Long {
+            val safeHour = hour.coerceIn(0, 23)
+            val safeMinute = minute.coerceIn(0, 59)
             val cal =
                 Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, hour)
-                    set(Calendar.MINUTE, minute)
+                    set(Calendar.HOUR_OF_DAY, safeHour)
+                    set(Calendar.MINUTE, safeMinute)
                     set(Calendar.SECOND, 0)
                     set(Calendar.MILLISECOND, 0)
                     if (timeInMillis <= System.currentTimeMillis()) {
@@ -116,7 +118,9 @@ class RoutineRepository
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            runCatching {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+            }
             return cal.timeInMillis
         }
 

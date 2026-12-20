@@ -69,6 +69,7 @@ object LocationLinkParser {
         lng: Double?,
     ): LatLng? {
         if (lat == null || lng == null) return null
+        if (!lat.isFinite() || !lng.isFinite()) return null
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
         return LatLng(lat, lng)
     }

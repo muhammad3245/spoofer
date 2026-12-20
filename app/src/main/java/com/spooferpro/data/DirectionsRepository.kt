@@ -4,9 +4,12 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.spooferpro.model.TransportMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -35,6 +38,7 @@ class DirectionsRepository
                 }
             }
 
+        private val etaMutex = Mutex()
         private var lastCallTime = 0L
 
         suspend fun getRoute(
@@ -42,6 +46,9 @@ class DirectionsRepository
             destination: LatLng,
             transportMode: TransportMode = TransportMode.CAR,
         ): RouteInfo {
+            if (!isValidLatLng(origin) || !isValidLatLng(destination)) {
+                throw IOException("Invalid origin or destination coordinates")
+            }
             val straightDist = haversineMeters(origin, destination)
             if (straightDist < 10.0) {
                 throw IOException("Origin and destination are the same location")
@@ -49,13 +56,25 @@ class DirectionsRepository
 
             val sidewalkSide =
                 if (transportMode == TransportMode.WALK) {
-                    runCatching { prefsDataStore.sidewalkSide.first() }.getOrDefault("RIGHT")
+                    try {
+                        prefsDataStore.sidewalkSide.first()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        "RIGHT"
+                    }
                 } else {
                     "CENTER"
                 }
             val sidewalkOffset =
                 if (transportMode == TransportMode.WALK) {
-                    runCatching { prefsDataStore.sidewalkOffsetMeters.first() }.getOrDefault(3.8f)
+                    try {
+                        prefsDataStore.sidewalkOffsetMeters.first()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        3.8f
+                    }
                 } else {
                     0f
                 }
@@ -106,6 +125,8 @@ class DirectionsRepository
                         val route = rawRoute.copy(elevations = elev)
                         synchronized(cache) { cache[cacheKey] = route }
                         return@withContext route
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         lastError = e
                     }
@@ -148,18 +169,44 @@ class DirectionsRepository
                 if (!response.isSuccessful) {
                     throw IOException("Router error ${response.code}")
                 }
-                val json = gson.fromJson(body, JsonObject::class.java)
-                if (json.get("code")?.asString != "Ok") {
-                    throw IOException("Router error: ${json.get("code")?.asString}")
+                val json =
+                    try {
+                        gson.fromJson(body, JsonObject::class.java)
+                    } catch (_: Exception) {
+                        throw IOException("Invalid router response")
+                    } ?: throw IOException("Empty JSON from router")
+                val codeElem = json.get("code")
+                val code = if (codeElem != null && !codeElem.isJsonNull) codeElem.asString else null
+                if (code != "Ok") {
+                    throw IOException("Router error: ${code ?: "Unknown"}")
                 }
                 val routes = json.getAsJsonArray("routes")
-                if (routes == null || routes.size() == 0) {
+                if (routes == null || routes.size() == 0 || !routes[0].isJsonObject) {
                     throw IOException("No routes returned")
                 }
                 val route = routes[0].asJsonObject
-                val geometry = route.get("geometry").asString
-                val distance = route.get("distance").asDouble.toInt().coerceAtLeast(1)
-                val rawDuration = route.get("duration").asDouble.toInt()
+                val geometryElem = route.get("geometry")
+                val geometry =
+                    if (geometryElem != null && !geometryElem.isJsonNull) {
+                        geometryElem.asString
+                    } else {
+                        throw IOException("Missing route geometry")
+                    }
+                val distElem = route.get("distance")
+                val rawDistance =
+                    if (distElem != null && !distElem.isJsonNull && distElem.isJsonPrimitive) {
+                        distElem.asDouble.takeIf { it.isFinite() } ?: 1.0
+                    } else {
+                        1.0
+                    }
+                val distance = rawDistance.toInt().coerceAtLeast(1)
+                val durElem = route.get("duration")
+                val rawDuration =
+                    if (durElem != null && !durElem.isJsonNull && durElem.isJsonPrimitive) {
+                        durElem.asDouble.takeIf { it.isFinite() }?.toInt() ?: 0
+                    } else {
+                        0
+                    }
                 val duration =
                     if (rawDuration > 0) {
                         rawDuration
@@ -188,12 +235,14 @@ class DirectionsRepository
             destination: LatLng,
             transportMode: TransportMode = TransportMode.CAR,
         ): Int {
-            val now = System.currentTimeMillis()
-            val elapsed = now - lastCallTime
-            if (elapsed < 300L) {
-                delay(300L - elapsed)
+            etaMutex.withLock {
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastCallTime
+                if (elapsed < 300L) {
+                    delay(300L - elapsed)
+                }
+                lastCallTime = System.currentTimeMillis()
             }
-            lastCallTime = System.currentTimeMillis()
             return getRoute(origin, destination, transportMode).durationSeconds
         }
 
@@ -220,9 +269,19 @@ class DirectionsRepository
             val dLng = Math.toRadians(b.longitude - a.longitude)
             val sinLat = sin(dLat / 2)
             val sinLng = sin(dLng / 2)
-            val aVal = sinLat * sinLat + cos(Math.toRadians(a.latitude)) * cos(Math.toRadians(b.latitude)) * sinLng * sinLng
-            return r * 2 * atan2(sqrt(aVal), sqrt(1 - aVal))
+            val aVal =
+                (
+                    sinLat * sinLat + cos(Math.toRadians(a.latitude)) *
+                        cos(Math.toRadians(b.latitude)) * sinLng * sinLng
+                ).coerceIn(0.0, 1.0)
+            return r * 2 * atan2(sqrt(aVal), sqrt(1.0 - aVal))
         }
+
+        private fun isValidLatLng(point: LatLng): Boolean =
+            point.latitude.isFinite() &&
+                point.longitude.isFinite() &&
+                point.latitude in -90.0..90.0 &&
+                point.longitude in -180.0..180.0
     }
 
 data class RouteInfo(

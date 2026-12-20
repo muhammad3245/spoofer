@@ -6,8 +6,10 @@ import android.location.Geocoder
 import android.os.Build
 import com.google.gson.Gson
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -60,7 +62,7 @@ class GeocodingRepository
             return withContext(Dispatchers.IO) {
                 val arcGisResults =
                     withTimeoutOrNull(4000L) {
-                        runCatching { searchArcGis(trimmed, biasLat, biasLon, limit) }.getOrDefault(emptyList())
+                        safeSuspendCall(emptyList()) { searchArcGis(trimmed, biasLat, biasLon, limit) }
                     }.orEmpty()
                 if (arcGisResults.isNotEmpty()) {
                     return@withContext deduplicateSuggestions(arcGisResults).take(limit)
@@ -68,7 +70,7 @@ class GeocodingRepository
 
                 val cypressResults =
                     withTimeoutOrNull(4500L) {
-                        runCatching { searchCypress(trimmed, biasLat, biasLon) }.getOrDefault(emptyList())
+                        safeSuspendCall(emptyList()) { searchCypress(trimmed, biasLat, biasLon) }
                     }.orEmpty()
                 if (cypressResults.isNotEmpty()) {
                     return@withContext deduplicateSuggestions(cypressResults).take(limit)
@@ -76,7 +78,7 @@ class GeocodingRepository
 
                 val nominatimResults =
                     withTimeoutOrNull(4500L) {
-                        runCatching { searchNominatim(trimmed, limit) }.getOrDefault(emptyList())
+                        safeSuspendCall(emptyList()) { searchNominatim(trimmed, limit) }
                     }.orEmpty()
                 if (nominatimResults.isNotEmpty()) {
                     return@withContext deduplicateSuggestions(nominatimResults).take(limit)
@@ -84,13 +86,13 @@ class GeocodingRepository
 
                 val photonResults =
                     withTimeoutOrNull(3500L) {
-                        runCatching { searchPhoton(trimmed, biasLat, biasLon, limit) }.getOrDefault(emptyList())
+                        safeSuspendCall(emptyList()) { searchPhoton(trimmed, biasLat, biasLon, limit) }
                     }.orEmpty()
                 if (photonResults.isNotEmpty()) {
                     return@withContext deduplicateSuggestions(photonResults).take(limit)
                 }
 
-                runCatching { searchAndroidGeocoder(trimmed, limit) }.getOrDefault(emptyList())
+                safeSuspendCall(emptyList()) { searchAndroidGeocoder(trimmed, limit) }
             }
         }
 
@@ -98,6 +100,7 @@ class GeocodingRepository
             latitude: Double,
             longitude: Double,
         ): String {
+            if (!isValidCoord(latitude, longitude)) return "Selected Address"
             val key = String.format(Locale.US, "%.5f,%.5f", latitude, longitude)
             synchronized(reverseCache) {
                 reverseCache[key]?.let { return it }
@@ -105,13 +108,13 @@ class GeocodingRepository
 
             val resolved =
                 withContext(Dispatchers.IO) {
-                    runCatching { reverseAndroidGeocoder(latitude, longitude) }.getOrNull()
+                    safeSuspendCall<String?>(null) { reverseAndroidGeocoder(latitude, longitude) }
                         ?.takeIf { it.isNotBlank() }
-                        ?: runCatching { reverseCypress(latitude, longitude) }.getOrNull()
+                        ?: safeSuspendCall<String?>(null) { reverseCypress(latitude, longitude) }
                             ?.takeIf { it.isNotBlank() }
-                        ?: runCatching { reverseNominatim(latitude, longitude) }.getOrNull()
+                        ?: safeSuspendCall<String?>(null) { reverseNominatim(latitude, longitude) }
                             ?.takeIf { it.isNotBlank() }
-                        ?: runCatching { reversePhoton(latitude, longitude) }.getOrNull()
+                        ?: safeSuspendCall<String?>(null) { reversePhoton(latitude, longitude) }
                             ?.takeIf { it.isNotBlank() }
                         ?: "Selected Address"
                 }
@@ -149,22 +152,23 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val json = gson.fromJson(body, JsonObject::class.java)
+                val json = parseJsonObject(body) ?: return emptyList()
                 val candidates = json.getAsJsonArray("candidates") ?: return emptyList()
                 return candidates.mapNotNull { elem ->
                     try {
-                        val obj = elem.asJsonObject
-                        val location = obj.getAsJsonObject("location") ?: return@mapNotNull null
-                        val lon = location.get("x")?.asDouble ?: return@mapNotNull null
-                        val lat = location.get("y")?.asDouble ?: return@mapNotNull null
-                        val attrs = obj.getAsJsonObject("attributes")
-                        val address = obj.get("address")?.asString?.trim().orEmpty()
-                        val placeName = attrs?.get("PlaceName")?.asString?.trim().orEmpty()
-                        val placeAddr = attrs?.get("Place_addr")?.asString?.trim().orEmpty()
-                        val city = attrs?.get("City")?.asString?.trim()
-                        val region = attrs?.get("Region")?.asString?.trim()
-                        val country = attrs?.get("Country")?.asString?.trim()
-                        val type = attrs?.get("Type")?.asString?.trim().orEmpty()
+                        val obj = elem.asObjectOrNull() ?: return@mapNotNull null
+                        val location = obj.get("location").asObjectOrNull() ?: return@mapNotNull null
+                        val lon = location.get("x").asDoubleOrNull() ?: return@mapNotNull null
+                        val lat = location.get("y").asDoubleOrNull() ?: return@mapNotNull null
+                        if (!isValidCoord(lat, lon)) return@mapNotNull null
+                        val attrs = obj.get("attributes").asObjectOrNull()
+                        val address = obj.get("address").asStringOrNull()?.trim().orEmpty()
+                        val placeName = attrs?.get("PlaceName").asStringOrNull()?.trim().orEmpty()
+                        val placeAddr = attrs?.get("Place_addr").asStringOrNull()?.trim().orEmpty()
+                        val city = attrs?.get("City").asStringOrNull()?.trim()
+                        val region = attrs?.get("Region").asStringOrNull()?.trim()
+                        val country = attrs?.get("Country").asStringOrNull()?.trim()
+                        val type = attrs?.get("Type").asStringOrNull()?.trim().orEmpty()
 
                         val primaryName = placeName.ifBlank { address.ifBlank { placeAddr } }
                         val fullLabel =
@@ -219,7 +223,7 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val json = gson.fromJson(body, JsonObject::class.java)
+                val json = parseJsonObject(body) ?: return emptyList()
                 val features = json.getAsJsonArray("features") ?: return emptyList()
                 return parseGeoJsonFeatures(features)
             }
@@ -250,7 +254,7 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val json = gson.fromJson(body, JsonObject::class.java)
+                val json = parseJsonObject(body) ?: return emptyList()
                 val features = json.getAsJsonArray("features") ?: return emptyList()
                 return parseGeoJsonFeatures(features)
             }
@@ -272,34 +276,35 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                val array = gson.fromJson(body, JsonArray::class.java) ?: return emptyList()
+                val array = parseJsonArray(body) ?: return emptyList()
                 return array.mapNotNull { elem ->
                     try {
-                        val obj = elem.asJsonObject
-                        val lat = obj.get("lat")?.asDouble ?: return@mapNotNull null
-                        val lon = obj.get("lon")?.asDouble ?: return@mapNotNull null
-                        val addr = obj.getAsJsonObject("address")
-                        val house = addr?.get("house_number")?.asString
-                        val road = addr?.get("road")?.asString
+                        val obj = elem.asObjectOrNull() ?: return@mapNotNull null
+                        val lat = obj.get("lat").asDoubleOrNull() ?: return@mapNotNull null
+                        val lon = obj.get("lon").asDoubleOrNull() ?: return@mapNotNull null
+                        if (!isValidCoord(lat, lon)) return@mapNotNull null
+                        val addr = obj.get("address").asObjectOrNull()
+                        val house = addr?.get("house_number").asStringOrNull()
+                        val road = addr?.get("road").asStringOrNull()
                         val streetLine = listOfNotNull(house, road).joinToString(" ").trim()
                         val name =
-                            obj.get("name")?.asString?.takeIf { it.isNotBlank() }
-                                ?: streetLine.ifBlank { obj.get("display_name")?.asString?.substringBefore(",") ?: "" }
+                            obj.get("name").asStringOrNull()?.takeIf { it.isNotBlank() }
+                                ?: streetLine.ifBlank { obj.get("display_name").asStringOrNull()?.substringBefore(",") ?: "" }
                         val city =
-                            addr?.get("city")?.asString
-                                ?: addr?.get("town")?.asString
-                                ?: addr?.get("village")?.asString
-                        val state = addr?.get("state")?.asString
-                        val country = addr?.get("country")?.asString
+                            addr?.get("city").asStringOrNull()
+                                ?: addr?.get("town").asStringOrNull()
+                                ?: addr?.get("village").asStringOrNull()
+                        val state = addr?.get("state").asStringOrNull()
+                        val country = addr?.get("country").asStringOrNull()
                         val locality = formatUniqueParts(listOf(streetLine.takeIf { it != name }, city, state, country))
                         val label = formatUniqueParts(listOf(name, streetLine, city, state))
                         PlaceSuggestion(
-                            label = label.ifBlank { obj.get("display_name")?.asString ?: "Unknown address" },
+                            label = label.ifBlank { obj.get("display_name").asStringOrNull() ?: "Unknown address" },
                             name = name.ifBlank { label },
                             locality = locality,
                             latitude = lat,
                             longitude = lon,
-                            type = obj.get("type")?.asString ?: "",
+                            type = obj.get("type").asStringOrNull() ?: "",
                         )
                     } catch (_: Exception) {
                         null
@@ -330,14 +335,22 @@ class GeocodingRepository
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     withTimeoutOrNull(2500L) {
                         suspendCancellableCoroutine { cont ->
-                            geocoder.getFromLocation(lat, lon, 1) { list ->
-                                if (cont.isActive) cont.resume(list)
+                            try {
+                                geocoder.getFromLocation(lat, lon, 1) { list ->
+                                    if (cont.isActive) cont.resume(list)
+                                }
+                            } catch (_: Exception) {
+                                if (cont.isActive) cont.resume(null)
                             }
                         }
                     }
                 } else {
-                    @Suppress("DEPRECATION")
-                    geocoder.getFromLocation(lat, lon, 1)
+                    try {
+                        @Suppress("DEPRECATION")
+                        geocoder.getFromLocation(lat, lon, 1)
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
             val first = addresses?.firstOrNull() ?: return null
             return formatAndroidAddress(first)
@@ -357,7 +370,7 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body?.string() ?: return null
-                val json = gson.fromJson(body, JsonObject::class.java)
+                val json = parseJsonObject(body) ?: return null
                 val features = json.getAsJsonArray("features") ?: return null
                 val suggestions = parseGeoJsonFeatures(features)
                 // Prefer a result that has a street address if present
@@ -380,18 +393,18 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body?.string() ?: return null
-                val obj = gson.fromJson(body, JsonObject::class.java) ?: return null
-                val addr = obj.getAsJsonObject("address")
-                val house = addr?.get("house_number")?.asString
-                val road = addr?.get("road")?.asString
+                val obj = parseJsonObject(body) ?: return null
+                val addr = obj.get("address").asObjectOrNull()
+                val house = addr?.get("house_number").asStringOrNull()
+                val road = addr?.get("road").asStringOrNull()
                 val streetLine = listOfNotNull(house, road).joinToString(" ").trim()
                 val city =
-                    addr?.get("city")?.asString
-                        ?: addr?.get("town")?.asString
-                        ?: addr?.get("village")?.asString
-                val state = addr?.get("state")?.asString
+                    addr?.get("city").asStringOrNull()
+                        ?: addr?.get("town").asStringOrNull()
+                        ?: addr?.get("village").asStringOrNull()
+                val state = addr?.get("state").asStringOrNull()
                 val formatted = formatUniqueParts(listOf(streetLine, city, state))
-                return formatted.ifBlank { obj.get("display_name")?.asString }
+                return formatted.ifBlank { obj.get("display_name").asStringOrNull() }
             }
         }
 
@@ -409,7 +422,7 @@ class GeocodingRepository
             okHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body?.string() ?: return null
-                val json = gson.fromJson(body, JsonObject::class.java)
+                val json = parseJsonObject(body) ?: return null
                 val features = json.getAsJsonArray("features") ?: return null
                 return parseGeoJsonFeatures(features).firstOrNull()?.label
             }
@@ -418,20 +431,21 @@ class GeocodingRepository
         private fun parseGeoJsonFeatures(features: JsonArray): List<PlaceSuggestion> {
             return features.mapNotNull { feature ->
                 try {
-                    val obj = feature.asJsonObject
-                    val props = obj.getAsJsonObject("properties") ?: return@mapNotNull null
-                    val geom = obj.getAsJsonObject("geometry") ?: return@mapNotNull null
+                    val obj = feature.asObjectOrNull() ?: return@mapNotNull null
+                    val props = obj.get("properties").asObjectOrNull() ?: return@mapNotNull null
+                    val geom = obj.get("geometry").asObjectOrNull() ?: return@mapNotNull null
                     val coords = geom.getAsJsonArray("coordinates") ?: return@mapNotNull null
                     if (coords.size() < 2) return@mapNotNull null
 
-                    val lon = coords[0].asDouble
-                    val lat = coords[1].asDouble
-                    val layer = props.get("layer")?.asString?.lowercase()
+                    val lon = coords[0].asDoubleOrNull() ?: return@mapNotNull null
+                    val lat = coords[1].asDoubleOrNull() ?: return@mapNotNull null
+                    if (!isValidCoord(lat, lon)) return@mapNotNull null
+                    val layer = props.get("layer").asStringOrNull()?.lowercase()
                     if (layer == "route") return@mapNotNull null
 
-                    val name = props.get("name")?.asString?.trim().orEmpty()
-                    val street = props.get("street")?.asString?.trim()
-                    val housenumber = props.get("housenumber")?.asString?.trim()
+                    val name = props.get("name").asStringOrNull()?.trim().orEmpty()
+                    val street = props.get("street").asStringOrNull()?.trim()
+                    val housenumber = props.get("housenumber").asStringOrNull()?.trim()
                     val streetAddress =
                         if (!housenumber.isNullOrBlank() && !street.isNullOrBlank()) {
                             "$housenumber $street"
@@ -439,18 +453,18 @@ class GeocodingRepository
                             street
                         }
                     val city =
-                        props.get("locality")?.asString
-                            ?: props.get("localadmin")?.asString
-                            ?: props.get("city")?.asString
-                            ?: props.get("town")?.asString
-                            ?: props.get("village")?.asString
-                            ?: props.get("county")?.asString
+                        props.get("locality").asStringOrNull()
+                            ?: props.get("localadmin").asStringOrNull()
+                            ?: props.get("city").asStringOrNull()
+                            ?: props.get("town").asStringOrNull()
+                            ?: props.get("village").asStringOrNull()
+                            ?: props.get("county").asStringOrNull()
                     val state =
-                        props.get("region")?.asString
-                            ?: props.get("state")?.asString
-                    val country = props.get("country")?.asString
-                    val displayName = props.get("display_name")?.asString
-                    val type = props.get("osm_value")?.asString ?: layer.orEmpty()
+                        props.get("region").asStringOrNull()
+                            ?: props.get("state").asStringOrNull()
+                    val country = props.get("country").asStringOrNull()
+                    val displayName = props.get("display_name").asStringOrNull()
+                    val type = props.get("osm_value").asStringOrNull() ?: layer.orEmpty()
 
                     val primaryName =
                         when {
@@ -550,6 +564,53 @@ class GeocodingRepository
             }
             return result
         }
+
+        private suspend inline fun <T> safeSuspendCall(
+            fallback: T,
+            crossinline block: suspend () -> T,
+        ): T {
+            return try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                fallback
+            }
+        }
+
+        private fun parseJsonObject(body: String): JsonObject? =
+            try {
+                gson.fromJson(body, JsonObject::class.java)
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun parseJsonArray(body: String): JsonArray? =
+            try {
+                gson.fromJson(body, JsonArray::class.java)
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun JsonElement?.asObjectOrNull(): JsonObject? = if (this != null && isJsonObject) asJsonObject else null
+
+        private fun JsonElement?.asStringOrNull(): String? = if (this != null && !isJsonNull && isJsonPrimitive) asString else null
+
+        private fun JsonElement?.asDoubleOrNull(): Double? {
+            if (this == null || isJsonNull || !isJsonPrimitive) return null
+            val v =
+                try {
+                    asDouble
+                } catch (_: Exception) {
+                    null
+                }
+            return v?.takeIf { it.isFinite() }
+        }
+
+        private fun isValidCoord(
+            lat: Double,
+            lon: Double,
+        ): Boolean = lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
 
         companion object {
             private const val USER_AGENT = "SpooferProAndroid/1.2"

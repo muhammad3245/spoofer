@@ -41,7 +41,7 @@
 
 ## What Changed From Original `Spoofer`
 
-| Area | Original `r69shabh/spoofer` | SpooferPro Fork (`v1.5.1`) |
+| Area | Original `r69shabh/spoofer` | SpooferPro Fork (`v1.7.0`) |
 | :--- | :--- | :--- |
 | **App Identity & UI** | `Spoofer` debug branding | Rebranded **`SpooferPro`** (`com.spooferpro`) with custom launcher artwork, OSMDroid + Google Maps switcher, and Material 3 polish |
 | **Geocoding & Search** | Limited single-source search | Multi-provider global autocomplete (**ArcGIS World**, **Catenary Cypress**, **Photon**, **Nominatim OSM**, **Android Geocoder**) + pasted URL/`geo:` coordinate parser |
@@ -109,6 +109,22 @@ Open **Settings → Security & Spoof Health** for a real-time pass/fail audit sh
 Pre-built APKs and release notes for each update are published on the [**Releases page**](https://github.com/muhammad3245/spoofer/releases) and documented in [**CHANGELOG.md**](CHANGELOG.md).
 
 - Every tagged release (`v*`) automatically builds, lints, unit-tests, and attaches **`SpooferPro-vX.Y.Z.apk`** via GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+
+---
+
+## Changelog
+
+### `v1.7.0`
+- **14 Curated Themes & iOS Liquid Glass Mode:** Flagship Cupertino iOS Liquid Glass mode (grouped inset cards, translucent frosted bars/docks, spring-animated iOS `UISwitch` toggles, segmented pill controls, tabular numerals) alongside Light/Dark/System appearance controls and 13 additional curated palettes.
+- **Compact Post-Spoofing Decision Dock:** Replaced the oversized arrival overlay with a sleek, thumb-friendly bottom floating dock (`Keep`, `Reverse`, `Walk Home` / `Work`, `Stop`, and an expandable `Next…` destination drawer).
+- **Expanded Quality-of-Life Settings:** Added toggles for Compact Post-Spoof HUD, Auto-Collapse Sheet on Start, Haptics, Keep Screen On, Confirm Stop Spoofing, Privacy Coordinate Masking, Map Follow Mode, Reduced Motion, Auto-Hold on Arrival, MPH/km/h Units, and Live Diagnostics Overlay.
+- **Indoor "Venue Wander" Mode:** Organic `5–25m` waypoint drifting every `90–210s` with realistic `5–15m` indoor GPS accuracy scatter so long static holds stay natural.
+- **Lock-Screen Notification Quick Controls:** Live progress bar, ETA/distance/dwell countdown subtext, and quick actions (`Pause/Resume`, `Start Bus/Train`, `Reverse`, and `Stop`).
+- **2-Part Auto-Scheduled Day Trips:** Launch a `Go → Dwell → Return Home` trip with configurable outgoing/return transport modes, indoor dwell hold, and a 5-minute heads-up alert before auto-returning.
+- **Impossible-Jump / Cooldown Guard:** Flags teleports `> 2000m` from an active spoof location with estimated travel cooldown and 1-tap `Simulate Travel` / `Teleport Anyway` / `Cancel` options.
+- **Adaptive Road Speed & Highway Pacing:** Quintic S-curve acceleration/braking ramps and faster express/highway cruise scaling on long straight driving segments.
+- **JSON Backup & Restore + Launcher Shortcuts:** Export/import Favorites, Home/Work pins, Routines, and preferences as JSON, plus dynamic `Spoof Home` and `Spoof Work` Android launcher shortcuts.
+- **Stability & Bug Fixes:** Fixed coroutine cancellation error messages (`CancellationException` rethrows and request sequence tokens), `ACTION_START_CUSTOM_POLYLINE` foreground startup ordering, Main-thread map location dispatch, API 33+ notification permission checks, XXE GPX hardening, `NaN` distance/elevation guards, and `Locale.US` numeric formatting.
 
 ---
 

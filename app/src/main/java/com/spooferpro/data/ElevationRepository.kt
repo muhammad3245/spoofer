@@ -3,6 +3,7 @@ package com.spooferpro.data
 import com.google.android.gms.maps.model.LatLng
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -59,7 +60,7 @@ class ElevationRepository
         private suspend fun fetchBatch(points: List<LatLng>): List<Double>? =
             withContext(Dispatchers.IO) {
                 if (points.isEmpty()) return@withContext emptyList()
-                runCatching {
+                try {
                     val lats = points.joinToString(",") { String.format(java.util.Locale.US, "%.5f", it.latitude) }
                     val lngs = points.joinToString(",") { String.format(java.util.Locale.US, "%.5f", it.longitude) }
                     val url = "https://api.open-meteo.com/v1/elevation?latitude=$lats&longitude=$lngs"
@@ -69,15 +70,23 @@ class ElevationRepository
                             .header("User-Agent", "SpooferProAndroid/1.4")
                             .build()
                     okHttpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) return@runCatching null
-                        val body = response.body?.string() ?: return@runCatching null
-                        val root = gson.fromJson(body, JsonObject::class.java) ?: return@runCatching null
-                        val arr = root.getAsJsonArray("elevation") ?: return@runCatching null
+                        if (!response.isSuccessful) return@withContext null
+                        val body = response.body?.string() ?: return@withContext null
+                        val root = gson.fromJson(body, JsonObject::class.java) ?: return@withContext null
+                        val arr = root.getAsJsonArray("elevation") ?: return@withContext null
                         arr.mapNotNull { elem ->
-                            if (elem.isJsonPrimitive && elem.asJsonPrimitive.isNumber) elem.asDouble else null
+                            if (!elem.isJsonNull && elem.isJsonPrimitive && elem.asJsonPrimitive.isNumber) {
+                                elem.asDouble.takeIf { it.isFinite() }
+                            } else {
+                                null
+                            }
                         }.takeIf { it.size == points.size }
                     }
-                }.getOrNull()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
             }
 
         private fun sampleIndices(

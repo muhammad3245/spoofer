@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 
 object GpxRouteManager {
@@ -17,6 +18,11 @@ object GpxRouteManager {
             val factory =
                 DocumentBuilderFactory.newInstance().apply {
                     isNamespaceAware = false
+                    isExpandEntityReferences = false
+                    runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                    runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
                 }
             val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlContent.toByteArray(Charsets.UTF_8)))
             val points = mutableListOf<LatLng>()
@@ -26,8 +32,8 @@ object GpxRouteManager {
                 val nodes = doc.getElementsByTagName(tag)
                 for (i in 0 until nodes.length) {
                     val el = nodes.item(i) as? Element ?: continue
-                    val lat = el.getAttribute("lat").toDoubleOrNull() ?: continue
-                    val lon = el.getAttribute("lon").toDoubleOrNull() ?: continue
+                    val lat = el.getAttribute("lat").toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
+                    val lon = el.getAttribute("lon").toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
                     if (lat in -90.0..90.0 && lon in -180.0..180.0) {
                         points.add(LatLng(lat, lon))
                     }

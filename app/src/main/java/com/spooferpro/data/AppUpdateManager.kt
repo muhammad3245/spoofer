@@ -8,10 +8,14 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.spooferpro.BuildConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,28 +48,29 @@ class AppUpdateManager
     ) {
         suspend fun checkForUpdate(): UpdateCheckResult =
             withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     val releaseObj =
                         fetchReleaseObject(LATEST_RELEASE_URL)
                             ?: fetchFirstReleaseFromList(RELEASES_LIST_URL)
                             ?: return@withContext UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
 
-                    val tag = releaseObj.get("tag_name")?.asString?.trim().orEmpty()
+                    val tag = releaseObj.get("tag_name").asStringOrNull()?.trim().orEmpty()
                     if (tag.isBlank() || !isRemoteVersionNewer(BuildConfig.VERSION_NAME, tag)) {
                         return@withContext UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
                     }
 
-                    val body = releaseObj.get("body")?.asString?.trim().orEmpty()
-                    val htmlUrl = releaseObj.get("html_url")?.asString?.trim() ?: RELEASES_PAGE_URL
+                    val body = releaseObj.get("body").asStringOrNull()?.trim().orEmpty()
+                    val htmlUrl = releaseObj.get("html_url").asStringOrNull()?.trim() ?: RELEASES_PAGE_URL
                     val assets = releaseObj.getAsJsonArray("assets")
                     var apkUrl: String? = null
                     var apkSize = 0L
                     assets?.forEach { elem ->
+                        if (!elem.isJsonObject) return@forEach
                         val asset = elem.asJsonObject
-                        val name = asset.get("name")?.asString.orEmpty()
+                        val name = asset.get("name").asStringOrNull().orEmpty()
                         if (name.endsWith(".apk", ignoreCase = true) && apkUrl == null) {
-                            apkUrl = asset.get("browser_download_url")?.asString
-                            apkSize = asset.get("size")?.asLong ?: 0L
+                            apkUrl = asset.get("browser_download_url").asStringOrNull()
+                            apkSize = asset.get("size").asLongOrNull() ?: 0L
                         }
                     }
 
@@ -76,7 +81,9 @@ class AppUpdateManager
                         releasePageUrl = htmlUrl,
                         assetSizeBytes = apkSize,
                     )
-                }.getOrElse { err ->
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
                     UpdateCheckResult.Failed(err.message ?: "Update check failed")
                 }
             }
@@ -93,7 +100,7 @@ class AppUpdateManager
                 val targetFile = File(updatesDir, "SpooferPro-$safeTag.apk")
                 val tempFile = File(updatesDir, "SpooferPro-$safeTag.apk.tmp")
 
-                runCatching {
+                try {
                     val request =
                         Request.Builder()
                             .url(apkUrl)
@@ -108,6 +115,7 @@ class AppUpdateManager
                             FileOutputStream(tempFile).use { output ->
                                 val buffer = ByteArray(8 * 1024)
                                 while (true) {
+                                    currentCoroutineContext().ensureActive()
                                     val read = input.read(buffer)
                                     if (read == -1) break
                                     output.write(buffer, 0, read)
@@ -126,7 +134,10 @@ class AppUpdateManager
                             null
                         }
                     }
-                }.getOrElse {
+                } catch (ce: CancellationException) {
+                    tempFile.delete()
+                    throw ce
+                } catch (_: Exception) {
                     tempFile.delete()
                     null
                 }
@@ -155,13 +166,13 @@ class AppUpdateManager
 
         fun launchApkInstaller(apkFile: File): Boolean {
             if (!apkFile.exists()) return false
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-            val intent =
-                Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
             return runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                val intent =
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
                 context.startActivity(intent)
                 true
             }.getOrDefault(false)
@@ -177,7 +188,11 @@ class AppUpdateManager
             return okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
-                gson.fromJson(body, JsonObject::class.java)
+                try {
+                    gson.fromJson(body, JsonObject::class.java)
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
 
@@ -191,10 +206,20 @@ class AppUpdateManager
             return okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
-                val arr = gson.fromJson(body, JsonArray::class.java) ?: return@use null
-                arr.firstOrNull()?.asJsonObject
+                val arr =
+                    try {
+                        gson.fromJson(body, JsonArray::class.java)
+                    } catch (_: Exception) {
+                        null
+                    } ?: return@use null
+                arr.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
             }
         }
+
+        private fun JsonElement?.asStringOrNull(): String? = if (this != null && !isJsonNull && isJsonPrimitive) asString else null
+
+        private fun JsonElement?.asLongOrNull(): Long? =
+            if (this != null && !isJsonNull && isJsonPrimitive && asJsonPrimitive.isNumber) asLong else null
 
         companion object {
             const val RELEASES_PAGE_URL = "https://github.com/muhammad3245/spoofer/releases"

@@ -3,6 +3,7 @@ package com.spooferpro.ui.screen
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,9 +29,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DirectionsTransit
 import androidx.compose.material.icons.filled.Home
@@ -51,24 +54,16 @@ import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
@@ -99,8 +94,16 @@ import com.spooferpro.model.TransitLegMode
 import com.spooferpro.model.TransitPlaybackState
 import com.spooferpro.model.TransitTimingMode
 import com.spooferpro.model.TransportMode
+import com.spooferpro.ui.component.CupertinoDivider
+import com.spooferpro.ui.component.CupertinoGroupedCard
+import com.spooferpro.ui.component.CupertinoPillButton
+import com.spooferpro.ui.component.CupertinoSegmentedControl
+import com.spooferpro.ui.component.CupertinoSwitch
 import com.spooferpro.ui.component.LocationInputField
+import com.spooferpro.ui.component.PillButtonStyle
 import com.spooferpro.ui.component.SpeedSlider
+import com.spooferpro.ui.theme.LocalReducedMotion
+import com.spooferpro.ui.theme.LocalSpooferColors
 import com.spooferpro.viewmodel.MapPinTarget
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -171,7 +174,14 @@ fun BottomSheetContent(
     onArriveByChange: (Long?) -> Unit = {},
     onPinHome: (LatLng, String) -> Unit = { _, _ -> },
     onPinWork: (LatLng, String) -> Unit = { _, _ -> },
+    speedUnitMph: Boolean = false,
+    maskCoordinates: Boolean = false,
+    onClearRouteError: () -> Unit = {},
+    onClearTransitError: () -> Unit = {},
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val appleEase = remember { CubicBezierEasing(0.32f, 0.72f, 0f, 1f) }
+
     Column(
         modifier =
             Modifier
@@ -179,47 +189,32 @@ fun BottomSheetContent(
                 .heightIn(max = 540.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(top = 8.dp),
+                .padding(top = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SegmentedButton(
-                selected = selectedMode == SpoofMode.STATIC,
-                onClick = { onModeSelected(SpoofMode.STATIC) },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 4),
-                icon = {},
-            ) { Text("Static", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-
-            SegmentedButton(
-                selected = selectedMode == SpoofMode.DIRECTIONS,
-                onClick = { onModeSelected(SpoofMode.DIRECTIONS) },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 4),
-                icon = {},
-            ) { Text("Route", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-
-            SegmentedButton(
-                selected = selectedMode == SpoofMode.TRANSIT,
-                onClick = { onModeSelected(SpoofMode.TRANSIT) },
-                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 4),
-                icon = {},
-            ) { Text("Transit", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-
-            SegmentedButton(
-                selected = selectedMode == SpoofMode.JOYSTICK,
-                onClick = { onModeSelected(SpoofMode.JOYSTICK) },
-                shape = SegmentedButtonDefaults.itemShape(index = 3, count = 4),
-                icon = {},
-            ) { Text("Joystick", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-        }
+        CupertinoSegmentedControl(
+            options = SpoofMode.entries,
+            selected = selectedMode,
+            onSelect = onModeSelected,
+            label = { mode ->
+                when (mode) {
+                    SpoofMode.STATIC -> "Static"
+                    SpoofMode.DIRECTIONS -> "Route"
+                    SpoofMode.TRANSIT -> "Transit"
+                    SpoofMode.JOYSTICK -> "Joystick"
+                }
+            },
+        )
 
         Spacer(modifier = Modifier.height(14.dp))
 
         AnimatedContent(
             targetState = selectedMode,
             transitionSpec = {
+                val dur = if (reducedMotion) 0 else 260
                 val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                (slideInHorizontally(tween(260)) { it * direction } + fadeIn(tween(200, delayMillis = 40)))
-                    .togetherWith(slideOutHorizontally(tween(260)) { -it * direction } + fadeOut(tween(150)))
+                (slideInHorizontally(tween(dur, easing = appleEase)) { it * direction } + fadeIn(tween(dur)))
+                    .togetherWith(slideOutHorizontally(tween(dur, easing = appleEase)) { -it * direction } + fadeOut(tween(dur / 2)))
                     .using(SizeTransform(clip = false))
             },
             label = "mode_content",
@@ -230,6 +225,7 @@ fun BottomSheetContent(
                         targetLatLng = targetLatLng,
                         destText = destText,
                         isResolvingDest = isResolvingDest,
+                        maskCoordinates = maskCoordinates,
                         onDestTextChange = onDestTextChange,
                         onDestSelected = onDestSelected,
                         onSearchPlace = onSearchPlace,
@@ -257,12 +253,14 @@ fun BottomSheetContent(
                         speedMode = speedMode,
                         onSpeedModeChange = onSpeedModeChange,
                         currentSpeedKmh = currentSpeedKmh,
+                        speedUnitMph = speedUnitMph,
                         transportMode = transportMode,
                         onTransportModeChange = onTransportModeChange,
                         routeInfo = routeInfo,
                         remainingDistance = remainingDistance,
                         isLoadingRoute = isLoadingRoute,
                         routeError = routeError,
+                        onClearRouteError = onClearRouteError,
                         loopRoute = loopRoute,
                         onLoopRouteChange = onLoopRouteChange,
                         onImportGpx = onImportGpx,
@@ -301,6 +299,7 @@ fun BottomSheetContent(
                         onArriveByChange = onArriveByChange,
                         isLoading = isLoadingTransit,
                         error = transitError,
+                        onClearError = onClearTransitError,
                         speedMultiplier = transitMultiplier,
                         onSpeedMultiplierChange = onTransitMultiplierChange,
                         timingMode = transitTimingMode,
@@ -313,13 +312,14 @@ fun BottomSheetContent(
                     )
                 SpoofMode.JOYSTICK ->
                     JoystickPanel(
-                        joySpeedKmh,
-                        onJoySpeedChange,
-                        totalDistanceTraveled,
-                        currentHeading,
-                        isSpoofing,
-                        floatingJoystickEnabled,
-                        onFloatingJoystickChange,
+                        speedKmh = joySpeedKmh,
+                        onSpeedChange = onJoySpeedChange,
+                        totalDistanceTraveled = totalDistanceTraveled,
+                        currentHeading = currentHeading,
+                        isSpoofing = isSpoofing,
+                        floatingJoystickEnabled = floatingJoystickEnabled,
+                        onFloatingJoystickChange = onFloatingJoystickChange,
+                        speedUnitMph = speedUnitMph,
                     )
             }
         }
@@ -335,6 +335,7 @@ private fun StaticModePanel(
     targetLatLng: LatLng?,
     destText: String,
     isResolvingDest: Boolean,
+    maskCoordinates: Boolean,
     onDestTextChange: (String) -> Unit,
     onDestSelected: (LatLng, String) -> Unit,
     onSearchPlace: suspend (String) -> List<PlaceSuggestion>,
@@ -342,15 +343,10 @@ private fun StaticModePanel(
     onPinHome: (LatLng, String) -> Unit,
     onPinWork: (LatLng, String) -> Unit,
 ) {
+    val colors = LocalSpooferColors.current
+
     Column(Modifier.fillMaxWidth()) {
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            colors =
-                CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-        ) {
+        CupertinoGroupedCard {
             LocationInputField(
                 value = destText,
                 onValueChange = onDestTextChange,
@@ -362,100 +358,89 @@ private fun StaticModePanel(
                     Icon(
                         Icons.Default.LocationOn,
                         null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = colors.accent,
                         modifier = Modifier.size(20.dp),
                     )
                 },
+                colors = transparentFieldColors(),
             )
         }
 
         Spacer(Modifier.height(12.dp))
 
         if (targetLatLng == null) {
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            CupertinoGroupedCard(padding = 16.dp, subtle = true) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Default.TouchApp,
                         null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
                         "Type an address above or tap the map",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
             }
         } else {
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        "Selected Address",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text =
-                            when {
-                                isResolvingDest -> "Resolving street address..."
-                                destText.isNotBlank() -> destText
-                                else -> "Dropped Pin"
-                            },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AssistChip(
-                            onClick = onSaveFavorite,
-                            label = { Text("Save Favorite") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.StarBorder,
-                                    null,
-                                    Modifier.size(AssistChipDefaults.IconSize),
-                                )
-                            },
-                        )
-                        AssistChip(
-                            onClick = { onPinHome(targetLatLng, destText.ifBlank { "Home" }) },
-                            label = { Text("Pin Home") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Home, null, Modifier.size(AssistChipDefaults.IconSize))
-                            },
-                        )
-                        AssistChip(
-                            onClick = { onPinWork(targetLatLng, destText.ifBlank { "School / Work" }) },
-                            label = { Text("Pin Work") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Work, null, Modifier.size(AssistChipDefaults.IconSize))
-                            },
-                        )
+            CupertinoGroupedCard(padding = 16.dp) {
+                Text(
+                    "SELECTED DESTINATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent,
+                )
+                Spacer(Modifier.height(4.dp))
+                val fallbackCoords =
+                    if (maskCoordinates) {
+                        "Pinned Location (••.••••, ••.••••)"
+                    } else {
+                        String.format(Locale.US, "%.5f, %.5f", targetLatLng.latitude, targetLatLng.longitude)
                     }
+                Text(
+                    text =
+                        when {
+                            isResolvingDest -> "Resolving street address..."
+                            destText.isNotBlank() -> destText
+                            else -> fallbackCoords
+                        },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistChip(
+                        onClick = onSaveFavorite,
+                        label = { Text("Save Favorite") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.StarBorder,
+                                null,
+                                Modifier.size(AssistChipDefaults.IconSize),
+                            )
+                        },
+                    )
+                    AssistChip(
+                        onClick = { onPinHome(targetLatLng, destText.ifBlank { "Home" }) },
+                        label = { Text("Pin Home") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Home, null, Modifier.size(AssistChipDefaults.IconSize))
+                        },
+                    )
+                    AssistChip(
+                        onClick = { onPinWork(targetLatLng, destText.ifBlank { "School / Work" }) },
+                        label = { Text("Pin Work") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Work, null, Modifier.size(AssistChipDefaults.IconSize))
+                        },
+                    )
                 }
             }
         }
@@ -478,73 +463,69 @@ private fun AddressPairCard(
     mapPinTarget: MapPinTarget,
     onMapPinTargetChange: (MapPinTarget) -> Unit,
 ) {
+    val colors = LocalSpooferColors.current
+
     Column(Modifier.fillMaxWidth()) {
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            colors =
-                CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-        ) {
-            Column {
-                LocationInputField(
-                    value = originText,
-                    onValueChange = onOriginTextChange,
-                    placeholder = "From address...",
-                    onLocationSelected = onOriginSelected,
-                    onSearch = onSearchPlace,
-                    isResolving = isResolvingOrigin,
-                    leadingIcon = {
+        CupertinoGroupedCard {
+            LocationInputField(
+                value = originText,
+                onValueChange = onOriginTextChange,
+                placeholder = "From address...",
+                onLocationSelected = onOriginSelected,
+                onSearch = onSearchPlace,
+                isResolving = isResolvingOrigin,
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.LocationOn,
+                        null,
+                        tint = colors.positive,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = onUseCurrentOrigin, modifier = Modifier.size(32.dp)) {
                         Icon(
-                            Icons.Default.LocationOn,
-                            null,
-                            tint = Color(0xFF22C55E),
+                            Icons.Default.MyLocation,
+                            contentDescription = "Use Current Location",
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = transparentFieldColors(),
+            )
+
+            CupertinoDivider(startIndent = 52.dp)
+
+            LocationInputField(
+                value = destText,
+                onValueChange = onDestTextChange,
+                placeholder = "To address...",
+                onLocationSelected = onDestSelected,
+                onSearch = onSearchPlace,
+                isResolving = isResolvingDest,
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.LocationOn,
+                        null,
+                        tint = colors.negative,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = onSwap, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Default.SwapVert,
+                            "Swap",
+                            tint = colors.textSecondary,
                             modifier = Modifier.size(20.dp),
                         )
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = onUseCurrentOrigin, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                Icons.Default.MyLocation,
-                                contentDescription = "Use Current Location",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = transparentFieldColors(),
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-
-                LocationInputField(
-                    value = destText,
-                    onValueChange = onDestTextChange,
-                    placeholder = "To address...",
-                    onLocationSelected = onDestSelected,
-                    onSearch = onSearchPlace,
-                    isResolving = isResolvingDest,
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.LocationOn,
-                            null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = onSwap, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.SwapVert, "Swap", Modifier.size(20.dp))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = transparentFieldColors(),
-                )
-            }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = transparentFieldColors(),
+            )
         }
 
         Spacer(Modifier.height(8.dp))
@@ -556,17 +537,14 @@ private fun AddressPairCard(
             Text(
                 "Map tap sets:",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.textSecondary,
             )
-            FilterChip(
-                selected = mapPinTarget == MapPinTarget.DESTINATION,
-                onClick = { onMapPinTargetChange(MapPinTarget.DESTINATION) },
-                label = { Text("Destination", style = MaterialTheme.typography.labelSmall) },
-            )
-            FilterChip(
-                selected = mapPinTarget == MapPinTarget.ORIGIN,
-                onClick = { onMapPinTargetChange(MapPinTarget.ORIGIN) },
-                label = { Text("Origin", style = MaterialTheme.typography.labelSmall) },
+            CupertinoSegmentedControl(
+                options = MapPinTarget.entries,
+                selected = mapPinTarget,
+                onSelect = onMapPinTargetChange,
+                label = { if (it == MapPinTarget.DESTINATION) "Destination" else "Origin" },
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -592,18 +570,27 @@ private fun DirectionsModePanel(
     speedMode: SpeedMode,
     onSpeedModeChange: (SpeedMode) -> Unit,
     currentSpeedKmh: Float,
+    speedUnitMph: Boolean,
     transportMode: TransportMode,
     onTransportModeChange: (TransportMode) -> Unit,
     routeInfo: RouteInfo?,
     remainingDistance: Double?,
     isLoadingRoute: Boolean = false,
     routeError: String? = null,
+    onClearRouteError: () -> Unit = {},
     loopRoute: Boolean = false,
     onLoopRouteChange: (Boolean) -> Unit = {},
     onImportGpx: () -> Unit = {},
     onOpenRoutines: () -> Unit = {},
     isSpoofing: Boolean,
 ) {
+    val colors = LocalSpooferColors.current
+    val chipColors =
+        FilterChipDefaults.filterChipColors(
+            selectedContainerColor = colors.accentSoft,
+            selectedLabelColor = colors.accent,
+        )
+
     Column(Modifier.fillMaxWidth()) {
         AddressPairCard(
             originText = originText,
@@ -624,48 +611,35 @@ private fun DirectionsModePanel(
         Spacer(Modifier.height(10.dp))
 
         Text(
-            "Transport Mode",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "TRANSPORT MODE",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
         )
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TransportMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = transportMode == mode,
-                    onClick = { onTransportModeChange(mode) },
-                    label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
-                    colors =
-                        FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                )
-            }
-        }
+        CupertinoSegmentedControl(
+            options = TransportMode.entries,
+            selected = transportMode,
+            onSelect = onTransportModeChange,
+            label = { it.label },
+        )
 
         Spacer(Modifier.height(8.dp))
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             FilterChip(
                 selected = speedMode == SpeedMode.MANUAL,
                 onClick = { onSpeedModeChange(SpeedMode.MANUAL) },
                 label = { Text("Manual Speed", style = MaterialTheme.typography.labelMedium) },
-                colors =
-                    FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
+                colors = chipColors,
             )
             FilterChip(
                 selected = speedMode == SpeedMode.CURRENT,
                 onClick = { onSpeedModeChange(SpeedMode.CURRENT) },
                 label = { Text("Live Speed", style = MaterialTheme.typography.labelMedium) },
-                colors =
-                    FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
+                colors = chipColors,
             )
             FilterChip(
                 selected = loopRoute,
@@ -674,54 +648,58 @@ private fun DirectionsModePanel(
                     Icon(Icons.Default.Repeat, null, Modifier.size(16.dp))
                 },
                 label = { Text("Loop", style = MaterialTheme.typography.labelMedium) },
-                colors =
-                    FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
+                colors = chipColors,
             )
         }
 
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onImportGpx, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.UploadFile, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Import GPX")
-            }
-            OutlinedButton(onClick = onOpenRoutines, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Default.Route, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Routines")
-            }
+            CupertinoPillButton(
+                text = "Import GPX",
+                icon = Icons.Default.UploadFile,
+                onClick = onImportGpx,
+                style = PillButtonStyle.SECONDARY,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
+            CupertinoPillButton(
+                text = "Routines",
+                icon = Icons.Default.Route,
+                onClick = onOpenRoutines,
+                style = PillButtonStyle.SECONDARY,
+                compact = true,
+                modifier = Modifier.weight(1f),
+            )
         }
 
         Spacer(Modifier.height(8.dp))
 
         when (speedMode) {
-            SpeedMode.MANUAL -> SpeedSlider(speedKmh, onSpeedChange)
+            SpeedMode.MANUAL -> SpeedSlider(speedKmh, onSpeedChange, useMph = speedUnitMph)
             SpeedMode.CURRENT -> {
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    colors =
-                        CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ),
-                ) {
+                CupertinoGroupedCard(padding = 12.dp, subtle = true) {
                     Row(
-                        Modifier.padding(12.dp).fillMaxWidth(),
+                        Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             "Your Real Speed",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.textSecondary,
                         )
                         Text(
-                            String.format(Locale.US, "%.1f km/h", currentSpeedKmh),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            text =
+                                if (speedUnitMph) {
+                                    String.format(Locale.US, "%.1f mph", currentSpeedKmh * 0.621371f)
+                                } else {
+                                    String.format(Locale.US, "%.1f km/h", currentSpeedKmh)
+                                },
+                            style =
+                                MaterialTheme.typography.titleMedium.copy(
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            color = colors.accent,
                         )
                     }
                 }
@@ -731,9 +709,9 @@ private fun DirectionsModePanel(
         if (isLoadingRoute) {
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
-                Modifier.fillMaxWidth().height(4.dp).clip(MaterialTheme.shapes.small),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                color = colors.accent,
+                trackColor = colors.bgSubtle,
             )
         }
 
@@ -746,44 +724,51 @@ private fun DirectionsModePanel(
                 Spacer(Modifier.height(10.dp))
                 Card(
                     Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
+                    shape = RoundedCornerShape(14.dp),
                     colors =
                         CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            containerColor = colors.negativeSoft,
                         ),
                 ) {
-                    Text(
-                        routeError,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            routeError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.negative,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onClearRouteError, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss",
+                                tint = colors.negative,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
 
         routeInfo?.let { route ->
             Spacer(Modifier.height(10.dp))
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
-            ) {
+            CupertinoGroupedCard(padding = 12.dp, subtle = true) {
                 Row(
-                    Modifier.padding(12.dp).fillMaxWidth(),
+                    Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         "Route: ${formatDistance(route.distanceMeters.toDouble())}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textPrimary,
                     )
                     Text(
                         "ETA: ${formatDuration(route.durationSeconds)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.accent,
                     )
                 }
             }
@@ -799,21 +784,23 @@ private fun DirectionsModePanel(
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
                 progress = { progress },
-                Modifier.fillMaxWidth().height(4.dp).clip(MaterialTheme.shapes.small),
+                color = colors.accent,
+                trackColor = colors.bgSubtle,
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
             )
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     "${formatDistance(remainingDistance)} remaining",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
                 )
                 val activeSpeed = if (speedMode == SpeedMode.CURRENT && currentSpeedKmh > 1f) currentSpeedKmh else speedKmh
                 val etaSec = if (activeSpeed > 0f) (remainingDistance / (activeSpeed / 3.6)).toInt() else 0
                 Text(
                     "ETA: ${formatDuration(etaSec)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.accent,
                 )
             }
         }
@@ -853,6 +840,7 @@ private fun TransitModePanel(
     onArriveByChange: (Long?) -> Unit = {},
     isLoading: Boolean,
     error: String?,
+    onClearError: () -> Unit = {},
     speedMultiplier: Float,
     onSpeedMultiplierChange: (Float) -> Unit,
     timingMode: TransitTimingMode,
@@ -863,7 +851,13 @@ private fun TransitModePanel(
     remainingDistance: Double?,
     isSpoofing: Boolean,
 ) {
+    val colors = LocalSpooferColors.current
     var showArriveByDialog by remember { mutableStateOf(false) }
+    val chipColors =
+        FilterChipDefaults.filterChipColors(
+            selectedContainerColor = colors.accentSoft,
+            selectedLabelColor = colors.accent,
+        )
 
     Column(Modifier.fillMaxWidth()) {
         AddressPairCard(
@@ -888,25 +882,25 @@ private fun TransitModePanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Real-Time Transit",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "REAL-TIME TRANSIT",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onOpenRoutines) {
-                    Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Route, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Routines")
+                    Text("Routines", color = colors.accent)
                 }
                 TextButton(onClick = onOpenNearbyStops) {
-                    Icon(Icons.Default.Sensors, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Sensors, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Nearby")
+                    Text("Nearby", color = colors.accent)
                 }
                 TextButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Refresh")
+                    Text("Refresh", color = colors.accent)
                 }
             }
         }
@@ -921,29 +915,30 @@ private fun TransitModePanel(
                 onClick = onToggleLiveVehicles,
                 leadingIcon = { Icon(Icons.Default.DirectionsBus, null, Modifier.size(15.dp)) },
                 label = { Text("Live Catenary / Transitous Vehicles") },
+                colors = chipColors,
             )
         }
 
         if (showLiveVehicles) {
             if (isLoadingLiveVehicles) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(CircleShape),
+                    color = colors.accent,
+                    trackColor = colors.bgSubtle,
+                )
             } else if (liveVehicles.isEmpty()) {
                 Text(
                     "No live transit vehicles moving nearby right now.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.textSecondary,
                     modifier = Modifier.padding(vertical = 4.dp),
                 )
             } else {
-                liveVehicles.take(6).forEach { vehicle ->
-                    Card(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                    ) {
+                CupertinoGroupedCard {
+                    val visibleVehicles = liveVehicles.take(6)
+                    visibleVehicles.forEachIndexed { idx, vehicle ->
                         Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth(),
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -952,18 +947,26 @@ private fun TransitModePanel(
                                     "${vehicle.mode.label} ${vehicle.routeShortName}",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
                                 )
                                 Text(
                                     "${vehicle.fromStopName} -> ${vehicle.toStopName}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = colors.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            FilledTonalButton(onClick = { onBoardLiveVehicle(vehicle) }) {
-                                Text("Board Now")
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            CupertinoPillButton(
+                                text = "Board Now",
+                                onClick = { onBoardLiveVehicle(vehicle) },
+                                style = PillButtonStyle.TINTED,
+                                compact = true,
+                            )
+                        }
+                        if (idx < visibleVehicles.lastIndex) {
+                            CupertinoDivider(startIndent = 12.dp)
                         }
                     }
                 }
@@ -973,7 +976,9 @@ private fun TransitModePanel(
 
         if (isLoading) {
             LinearProgressIndicator(
-                Modifier.fillMaxWidth().height(4.dp).clip(MaterialTheme.shapes.small),
+                Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                color = colors.accent,
+                trackColor = colors.bgSubtle,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -981,138 +986,150 @@ private fun TransitModePanel(
         if (error != null) {
             Card(
                 Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.negativeSoft),
             ) {
-                Text(
-                    error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.negative,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClearError, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss",
+                            tint = colors.negative,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
 
         if (isSpoofing && playbackState != null) {
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        val headline =
-                            when {
-                                playbackState.stairPhase != StairPhase.NONE ->
-                                    "${playbackState.stairPhase.label} (${String.format("%+.1fm", playbackState.verticalOffsetMeters)})"
-                                playbackState.isHoldingAtOrigin ->
-                                    "Holding at Origin Until Leave Time"
-                                playbackState.isWaitingForDeparture ->
-                                    "Waiting for ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
-                                playbackState.currentLegMode == TransitLegMode.WALK ->
-                                    "Walking to next stop"
-                                else ->
-                                    "Riding ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
-                            }
-                        Text(
-                            text = headline,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            "${playbackState.currentLegIndex + 1}/${playbackState.totalLegs}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    if (playbackState.isHoldingAtOrigin || playbackState.isWaitingForDeparture) {
-                        Spacer(Modifier.height(4.dp))
-                        val rem = playbackState.waitRemainingSeconds
-                        val stopName = playbackState.nextStopName ?: "Stop / Terminal"
-                        if (playbackState.isHoldingAtOrigin) {
-                            val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
-                            val leaveStr = playbackState.leaveOriginEpochSec?.let { formatEpochTime(it) }
-                            Text(
-                                text =
-                                    if (leaveStr != null) {
-                                        "Staying at origin • walk out at $leaveStr (in $waitText)"
-                                    } else {
-                                        "Staying at origin • leaving in $waitText"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else if (rem <= 0L) {
-                            Text(
-                                text = "Waiting at $stopName • Tap \"Start ${playbackState.currentLegMode.label}\" once you board",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else {
-                            val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
-                            val depStr = playbackState.scheduledDepartureEpochSec?.let { formatEpochTime(it) }
-                            val delayTag =
-                                playbackState.delayMinutes?.let { d ->
-                                    if (d > 0) " (+${d}m late)" else ""
-                                }.orEmpty()
-                            Text(
-                                text =
-                                    if (depStr != null) {
-                                        "Holding at $stopName • departs $depStr (in $waitText)$delayTag"
-                                    } else {
-                                        "Holding at $stopName • departs in $waitText$delayTag"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        if (playbackState.isAwaitingBoardTap) {
-                            Spacer(Modifier.height(8.dp))
-                            Button(
-                                onClick = onBoardTransitVehicle,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    if (playbackState.isHoldingAtOrigin) {
-                                        "Leave Origin & Walk Now"
-                                    } else {
-                                        "Start ${playbackState.currentLegMode.label} Now"
-                                    },
+            CupertinoGroupedCard(padding = 12.dp) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    val headline =
+                        when {
+                            playbackState.stairPhase != StairPhase.NONE ->
+                                String.format(
+                                    Locale.US,
+                                    "%s (%+.1fm)",
+                                    playbackState.stairPhase.label,
+                                    playbackState.verticalOffsetMeters,
                                 )
-                            }
+                            playbackState.isHoldingAtOrigin ->
+                                "Holding at Origin Until Leave Time"
+                            playbackState.isWaitingForDeparture ->
+                                "Waiting for ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
+                            playbackState.currentLegMode == TransitLegMode.WALK ->
+                                "Walking to next stop"
+                            else ->
+                                "Riding ${playbackState.currentLegMode.label} ${playbackState.currentLine.orEmpty()}"
                         }
-                    } else {
-                        playbackState.nextStopName?.let { next ->
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (playbackState.isDwellingAtStop) "Boarding / Dwelling: $next" else "Next: $next",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                    remainingDistance?.let { rem ->
-                        Spacer(Modifier.height(4.dp))
-                        val altTag = String.format("%.0fm alt", playbackState.currentAltitudeMeters)
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.accent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${playbackState.currentLegIndex + 1}/${playbackState.totalLegs}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary,
+                    )
+                }
+                if (playbackState.isHoldingAtOrigin || playbackState.isWaitingForDeparture) {
+                    Spacer(Modifier.height(4.dp))
+                    val rem = playbackState.waitRemainingSeconds
+                    val stopName = playbackState.nextStopName ?: "Stop / Terminal"
+                    if (playbackState.isHoldingAtOrigin) {
+                        val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
+                        val leaveStr = playbackState.leaveOriginEpochSec?.let { formatEpochTime(it) }
                         Text(
-                            text = "${formatDistance(rem)} left • ${playbackState.speedMultiplier.toInt()}x • $altTag",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            text =
+                                if (leaveStr != null) {
+                                    "Staying at origin • walk out at $leaveStr (in $waitText)"
+                                } else {
+                                    "Staying at origin • leaving in $waitText"
+                                },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textPrimary,
+                        )
+                    } else if (rem <= 0L) {
+                        Text(
+                            text = "Waiting at $stopName • Tap \"Start ${playbackState.currentLegMode.label}\" once you board",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                        )
+                    } else {
+                        val waitText = if (rem >= 60L) "${rem / 60L}m ${rem % 60L}s" else "${rem}s"
+                        val depStr = playbackState.scheduledDepartureEpochSec?.let { formatEpochTime(it) }
+                        val delayTag =
+                            playbackState.delayMinutes?.let { d ->
+                                if (d > 0) " (+${d}m late)" else ""
+                            }.orEmpty()
+                        Text(
+                            text =
+                                if (depStr != null) {
+                                    "Holding at $stopName • departs $depStr (in $waitText)$delayTag"
+                                } else {
+                                    "Holding at $stopName • departs in $waitText$delayTag"
+                                },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.textPrimary,
                         )
                     }
+                    if (playbackState.isAwaitingBoardTap) {
+                        Spacer(Modifier.height(8.dp))
+                        CupertinoPillButton(
+                            text =
+                                if (playbackState.isHoldingAtOrigin) {
+                                    "Leave Origin & Walk Now"
+                                } else {
+                                    "Start ${playbackState.currentLegMode.label} Now"
+                                },
+                            icon = Icons.Default.PlayArrow,
+                            onClick = onBoardTransitVehicle,
+                            style = PillButtonStyle.PRIMARY,
+                            compact = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    playbackState.nextStopName?.let { next ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (playbackState.isDwellingAtStop) "Boarding / Dwelling: $next" else "Next: $next",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                        )
+                    }
+                }
+                remainingDistance?.let { rem ->
+                    Spacer(Modifier.height(4.dp))
+                    val altTag = String.format(Locale.US, "%.0fm alt", playbackState.currentAltitudeMeters)
+                    Text(
+                        text = "${formatDistance(rem)} left • ${playbackState.speedMultiplier.toInt()}x • $altTag",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary,
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))
         }
 
         Text(
-            "Schedule Behavior",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "SCHEDULE BEHAVIOR",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
         )
         Spacer(Modifier.height(4.dp))
         Row(
@@ -1127,13 +1144,14 @@ private fun TransitModePanel(
                     selected = timingMode == option,
                     onClick = { onTimingModeChange(option) },
                     label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                    colors = chipColors,
                 )
             }
         }
         Text(
             text = timingMode.description,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             modifier = Modifier.padding(bottom = 6.dp),
         )
 
@@ -1148,6 +1166,7 @@ private fun TransitModePanel(
                 selected = arriveByEpochSec == null,
                 onClick = { onArriveByChange(null) },
                 label = { Text("Leave Now", style = MaterialTheme.typography.labelSmall) },
+                colors = chipColors,
             )
             FilterChip(
                 selected = arriveByEpochSec != null,
@@ -1162,14 +1181,15 @@ private fun TransitModePanel(
                         }
                     Text(text, style = MaterialTheme.typography.labelSmall)
                 },
+                colors = chipColors,
             )
         }
         Spacer(Modifier.height(6.dp))
 
         Text(
-            "Playback Speed",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "PLAYBACK SPEED",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
         )
         Spacer(Modifier.height(4.dp))
         Row(
@@ -1184,6 +1204,7 @@ private fun TransitModePanel(
                     selected = speedMultiplier == mult,
                     onClick = { onSpeedMultiplierChange(mult) },
                     label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = chipColors,
                 )
             }
             FilterChip(
@@ -1191,28 +1212,25 @@ private fun TransitModePanel(
                 onClick = { onLoopRouteChange(!loopRoute) },
                 leadingIcon = { Icon(Icons.Default.Repeat, null, Modifier.size(14.dp)) },
                 label = { Text("Loop", style = MaterialTheme.typography.labelSmall) },
+                colors = chipColors,
             )
         }
         Spacer(Modifier.height(8.dp))
 
         if (itineraries.isEmpty() && !isLoading && error == null) {
-            Card(
-                Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            CupertinoGroupedCard(padding = 14.dp, subtle = true) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Default.DirectionsTransit,
                         null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.textSecondary,
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
                         "Pick Origin & Destination addresses to load live Google Maps & Catenary transit routes.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
             }
@@ -1227,7 +1245,8 @@ private fun TransitModePanel(
                 )
             AlertDialog(
                 onDismissRequest = { showArriveByDialog = false },
-                title = { Text("Plan Target Arrival Time") },
+                containerColor = colors.cardElevated,
+                title = { Text("Plan Target Arrival Time", color = colors.textPrimary) },
                 text = { TimePicker(state = pickerState) },
                 confirmButton = {
                     TextButton(
@@ -1245,12 +1264,12 @@ private fun TransitModePanel(
                             showArriveByDialog = false
                         },
                     ) {
-                        Text("Find Trips")
+                        Text("Find Trips", color = colors.accent)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showArriveByDialog = false }) {
-                        Text("Cancel")
+                        Text("Cancel", color = colors.textSecondary)
                     }
                 },
             )
@@ -1264,21 +1283,16 @@ private fun TransitModePanel(
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
                         .clickable { onSelectItinerary(idx) },
-                shape = MaterialTheme.shapes.medium,
+                shape = RoundedCornerShape(16.dp),
                 border =
                     if (isSelected) {
-                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        BorderStroke(1.5.dp, colors.accent)
                     } else {
-                        null
+                        BorderStroke(0.75.dp, colors.border)
                     },
                 colors =
                     CardDefaults.cardColors(
-                        containerColor =
-                            if (isSelected) {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
+                        containerColor = if (isSelected) colors.cardElevated else colors.card,
                     ),
             ) {
                 Column(Modifier.padding(12.dp)) {
@@ -1290,25 +1304,29 @@ private fun TransitModePanel(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = formatDuration(itinerary.durationSeconds),
-                                style = MaterialTheme.typography.titleMedium,
+                                style =
+                                    MaterialTheme.typography.titleMedium.copy(
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                 fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "${formatEpochTime(itinerary.startEpochSec)} – ${formatEpochTime(itinerary.endEpochSec)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textSecondary,
                             )
                         }
                         if (itinerary.isRealTime) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFF16A34A).copy(alpha = 0.2f),
+                                color = colors.positiveSoft,
                             ) {
                                 Text(
                                     text = "LIVE",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF22C55E),
+                                    color = colors.positive,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                 )
@@ -1325,8 +1343,8 @@ private fun TransitModePanel(
                         itinerary.legs.forEach { leg ->
                             if (leg.mode == TransitLegMode.WALK) {
                                 Surface(
-                                    shape = MaterialTheme.shapes.small,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.bgSubtle,
                                 ) {
                                     Row(
                                         Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
@@ -1336,17 +1354,18 @@ private fun TransitModePanel(
                                             Icons.AutoMirrored.Filled.DirectionsWalk,
                                             null,
                                             Modifier.size(13.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = colors.textSecondary,
                                         )
                                         Spacer(Modifier.width(2.dp))
                                         Text(
                                             "${(leg.durationSeconds / 60).coerceAtLeast(1)}m",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.textSecondary,
                                         )
                                     }
                                 }
                             } else {
-                                val badgeColor = parseComposeHex(leg.colorHex) ?: MaterialTheme.colorScheme.primary
+                                val badgeColor = parseComposeHex(leg.colorHex) ?: colors.accent
                                 val rawTextColor = parseComposeHex(leg.textColorHex)
                                 val textColor =
                                     when {
@@ -1355,7 +1374,7 @@ private fun TransitModePanel(
                                         else -> Color.White
                                     }
                                 Surface(
-                                    shape = MaterialTheme.shapes.small,
+                                    shape = RoundedCornerShape(8.dp),
                                     color = badgeColor,
                                 ) {
                                     Row(
@@ -1394,31 +1413,31 @@ private fun TransitModePanel(
                                     if (!itinerary.fareText.isNullOrBlank()) append(" • ${itinerary.fareText}")
                                 },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = colors.accent,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "${itinerary.transfers} transfer(s)",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textSecondary,
                             )
                             Spacer(Modifier.width(8.dp))
-                            FilledTonalButton(
+                            CupertinoPillButton(
+                                text = "Spoof Now",
+                                icon = Icons.Default.PlayArrow,
                                 onClick = {
                                     onSelectItinerary(idx)
                                     onSpoofNow(itinerary)
                                 },
-                            ) {
-                                Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Spoof Now")
-                            }
+                                style = PillButtonStyle.TINTED,
+                                compact = true,
+                            )
                         }
                     }
 
                     if (isSelected) {
                         Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        CupertinoDivider(startIndent = 0.dp)
                         Spacer(Modifier.height(6.dp))
                         itinerary.legs.forEach { leg ->
                             val legText =
@@ -1434,7 +1453,7 @@ private fun TransitModePanel(
                             Text(
                                 text = "• $legText",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(vertical = 2.dp),
@@ -1456,41 +1475,39 @@ private fun JoystickPanel(
     isSpoofing: Boolean,
     floatingJoystickEnabled: Boolean,
     onFloatingJoystickChange: (Boolean) -> Unit,
+    speedUnitMph: Boolean,
 ) {
+    val colors = LocalSpooferColors.current
+
     Column(Modifier.fillMaxWidth()) {
         Text(
             "Drag the joystick on the map to move.",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
         )
         Spacer(Modifier.height(10.dp))
-        SpeedSlider(speedKmh, onSpeedChange, maxKmh = 30f)
+        SpeedSlider(speedKmh, onSpeedChange, maxKmh = 30f, useMph = speedUnitMph)
         Spacer(Modifier.height(8.dp))
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        ) {
+        CupertinoGroupedCard(padding = 14.dp) {
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Float Over Other Apps",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = colors.textPrimary,
                     )
                     Text(
                         "Show mini-joystick above Google Maps or games",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.textSecondary,
                     )
                 }
-                Switch(
+                Spacer(Modifier.width(10.dp))
+                CupertinoSwitch(
                     checked = floatingJoystickEnabled,
                     onCheckedChange = onFloatingJoystickChange,
                 )
@@ -1498,30 +1515,37 @@ private fun JoystickPanel(
         }
         if (isSpoofing) {
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    "Heading: ${currentHeading.toInt()}°",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    "Traveled: ${formatDistance(totalDistanceTraveled)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            CupertinoGroupedCard(padding = 12.dp, subtle = true) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        "Heading: ${currentHeading.toInt()}°",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.textSecondary,
+                    )
+                    Text(
+                        "Traveled: ${formatDistance(totalDistanceTraveled)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = colors.accent,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun transparentFieldColors() =
-    TextFieldDefaults.colors(
+private fun transparentFieldColors(): androidx.compose.material3.TextFieldColors {
+    val colors = LocalSpooferColors.current
+    return TextFieldDefaults.colors(
         focusedIndicatorColor = Color.Transparent,
         unfocusedIndicatorColor = Color.Transparent,
         focusedContainerColor = Color.Transparent,
         unfocusedContainerColor = Color.Transparent,
+        focusedTextColor = colors.textPrimary,
+        unfocusedTextColor = colors.textPrimary,
+        cursorColor = colors.accent,
     )
+}
 
 private fun parseComposeHex(hex: String?): Color? {
     if (hex.isNullOrBlank()) return null
@@ -1531,10 +1555,15 @@ private fun parseComposeHex(hex: String?): Color? {
 
 private fun formatEpochTime(epochSec: Long): String {
     if (epochSec <= 0L) return "--:--"
-    return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(epochSec * 1000L))
+    return SimpleDateFormat("h:mm a", Locale.US).format(Date(epochSec * 1000L))
 }
 
-private fun formatDistance(meters: Double): String = if (meters >= 1000) "%.1f km".format(meters / 1000) else "%.0f m".format(meters)
+private fun formatDistance(meters: Double): String =
+    if (meters >= 1000) {
+        String.format(Locale.US, "%.1f km", meters / 1000)
+    } else {
+        String.format(Locale.US, "%.0f m", meters)
+    }
 
 private fun formatDuration(seconds: Int): String {
     val h = seconds / 3600

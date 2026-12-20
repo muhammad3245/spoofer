@@ -25,7 +25,10 @@ class SpoofQuickSettingsTileService : TileService() {
                 } else {
                     MockLocationService.ACTION_STOP
                 }
-            startService(Intent(this, MockLocationService::class.java).apply { this.action = action })
+            try {
+                startService(Intent(this, MockLocationService::class.java).apply { this.action = action })
+            } catch (_: Exception) {
+            }
             refreshTile()
         } else {
             openApp()
@@ -39,7 +42,13 @@ class SpoofQuickSettingsTileService : TileService() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pi = PendingIntent.getActivity(this, 42, intent, PendingIntent.FLAG_IMMUTABLE)
+            val pi =
+                PendingIntent.getActivity(
+                    this,
+                    42,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
             startActivityAndCollapse(pi)
         } else {
             @Suppress("DEPRECATION")

@@ -6,6 +6,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.GeocodingRepository
 import com.spooferpro.data.PlaceSuggestion
 import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.data.SpooferUiPreferences
 import com.spooferpro.data.repository.HistoryRepository
 import com.spooferpro.location.RealLocationProvider
 import com.spooferpro.location.SpoofLocationSource
@@ -16,6 +17,7 @@ import com.spooferpro.model.TransitTimingMode
 import com.spooferpro.model.TransportMode
 import com.spooferpro.service.MockLocationService
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -43,6 +45,12 @@ class MapViewModel
     ) : ViewModel() {
         private var originReverseJob: Job? = null
         private var targetReverseJob: Job? = null
+        private var originResolveSeq = 0L
+        private var targetResolveSeq = 0L
+
+        val uiPreferences: StateFlow<SpooferUiPreferences> =
+            prefsDataStore.uiPreferences
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SpooferUiPreferences())
 
         private val _targetLatLng = MutableStateFlow<LatLng?>(null)
         val targetLatLng: StateFlow<LatLng?> = _targetLatLng.asStateFlow()
@@ -121,7 +129,14 @@ class MapViewModel
 
         init {
             viewModelScope.launch {
-                val savedModeName = runCatching { prefsDataStore.defaultTransportMode.first() }.getOrDefault("BIKE")
+                val savedModeName =
+                    try {
+                        prefsDataStore.defaultTransportMode.first()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        "BIKE"
+                    }
                 val mode =
                     TransportMode.entries.firstOrNull { it.name == savedModeName }
                         ?: TransportMode.BIKE
@@ -202,7 +217,9 @@ class MapViewModel
         }
 
         fun setSpeedKmh(kmh: Float) {
-            _speedKmh.value = kmh
+            if (kmh.isFinite() && kmh > 0f) {
+                _speedKmh.value = kmh
+            }
         }
 
         fun setTransportMode(mode: TransportMode) {
@@ -215,11 +232,27 @@ class MapViewModel
         }
 
         fun setJoySpeedKmh(kmh: Float) {
-            _joySpeedKmh.value = kmh
+            if (kmh.isFinite() && kmh > 0f) {
+                _joySpeedKmh.value = kmh
+            }
         }
 
         fun setTransitSpeedMultiplier(multiplier: Float) {
-            _transitSpeedMultiplier.value = multiplier
+            if (multiplier.isFinite()) {
+                _transitSpeedMultiplier.value = multiplier.coerceIn(1f, 20f)
+            }
+        }
+
+        fun setMapFollowMode(enabled: Boolean) {
+            viewModelScope.launch { prefsDataStore.setMapFollowMode(enabled) }
+        }
+
+        fun setMaskCoordinates(enabled: Boolean) {
+            viewModelScope.launch { prefsDataStore.setMaskCoordinates(enabled) }
+        }
+
+        fun setCompactPostSpoofHud(enabled: Boolean) {
+            viewModelScope.launch { prefsDataStore.setCompactPostSpoofHud(enabled) }
         }
 
         fun setTransitTimingMode(mode: TransitTimingMode) {
@@ -293,7 +326,14 @@ class MapViewModel
                         setTarget(latLng)
                     }
                 } else if (_cameraPosition.value == null) {
-                    val lastSession = runCatching { historyRepo.getAll().first().firstOrNull() }.getOrNull()
+                    val lastSession =
+                        try {
+                            historyRepo.getAll().first().firstOrNull()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
+                        }
                     if (lastSession != null) {
                         val lastPos = LatLng(lastSession.targetLatitude, lastSession.targetLongitude)
                         _cameraPosition.value = lastPos
@@ -310,27 +350,53 @@ class MapViewModel
 
         private fun resolveOriginAddress(latLng: LatLng) {
             originReverseJob?.cancel()
+            val token = ++originResolveSeq
             originReverseJob =
                 viewModelScope.launch {
                     _isResolvingOriginAddress.value = true
-                    val address = runCatching { geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude) }.getOrNull()
-                    if (!address.isNullOrBlank()) {
-                        _originAddress.value = address
+                    try {
+                        val address =
+                            try {
+                                geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (token == originResolveSeq && !address.isNullOrBlank()) {
+                            _originAddress.value = address
+                        }
+                    } finally {
+                        if (token == originResolveSeq) {
+                            _isResolvingOriginAddress.value = false
+                        }
                     }
-                    _isResolvingOriginAddress.value = false
                 }
         }
 
         private fun resolveTargetAddress(latLng: LatLng) {
             targetReverseJob?.cancel()
+            val token = ++targetResolveSeq
             targetReverseJob =
                 viewModelScope.launch {
                     _isResolvingTargetAddress.value = true
-                    val address = runCatching { geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude) }.getOrNull()
-                    if (!address.isNullOrBlank()) {
-                        _targetAddress.value = address
+                    try {
+                        val address =
+                            try {
+                                geocodingRepo.reverseGeocode(latLng.latitude, latLng.longitude)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                null
+                            }
+                        if (token == targetResolveSeq && !address.isNullOrBlank()) {
+                            _targetAddress.value = address
+                        }
+                    } finally {
+                        if (token == targetResolveSeq) {
+                            _isResolvingTargetAddress.value = false
+                        }
                     }
-                    _isResolvingTargetAddress.value = false
                 }
         }
     }

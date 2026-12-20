@@ -3,8 +3,10 @@ package com.spooferpro.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import com.spooferpro.data.PreferencesDataStore
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -28,7 +30,14 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val snap = runCatching { prefsDataStore.activeSnapshot.first() }.getOrNull()
+                val snap =
+                    try {
+                        prefsDataStore.activeSnapshot.first()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    }
                 if (snap != null) {
                     val resumeIntent =
                         if (snap.mode == "DIRECTIONS" && snap.destLatitude != null && snap.destLongitude != null) {
@@ -50,7 +59,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
                                 putExtra(MockLocationService.EXTRA_LABEL, snap.label)
                             }
                         }
-                    context.startForegroundService(resumeIntent)
+                    try {
+                        ContextCompat.startForegroundService(context, resumeIntent)
+                    } catch (_: Exception) {
+                    }
                 }
             } finally {
                 pendingResult.finish()

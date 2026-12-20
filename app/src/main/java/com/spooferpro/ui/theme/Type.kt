@@ -6,7 +6,146 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val SpooferTypography =
+/**
+ * Tabular-numeral monospace style for coordinates, speeds, timers, and distances.
+ */
+val TabularMonoStyle =
+    TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum",
+    )
+
+fun buildSpooferTypography(iosFeel: Boolean = true): Typography =
+    if (iosFeel) {
+        // Apple HIG / SF-inspired type scale with crisp weights & tabular numbers on display figures
+        Typography(
+            displayLarge =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 38.sp,
+                    lineHeight = 44.sp,
+                    letterSpacing = (-0.5).sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            displayMedium =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    lineHeight = 34.sp,
+                    letterSpacing = (-0.3).sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            displaySmall =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
+                    letterSpacing = (-0.2).sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            headlineLarge =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 34.sp,
+                    lineHeight = 41.sp,
+                    letterSpacing = (-0.4).sp,
+                ),
+            headlineMedium =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    letterSpacing = (-0.2).sp,
+                ),
+            headlineSmall =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                ),
+            titleLarge =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    letterSpacing = (-0.15).sp,
+                ),
+            titleMedium =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    letterSpacing = (-0.1).sp,
+                ),
+            titleSmall =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+            bodyLarge =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    letterSpacing = (-0.1).sp,
+                ),
+            bodyMedium =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+            bodySmall =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                ),
+            labelLarge =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            labelMedium =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+            labelSmall =
+                TextStyle(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    letterSpacing = 0.25.sp,
+                    fontFeatureSettings = "tnum",
+                ),
+        )
+    } else {
+        MaterialDefaultTypography
+    }
+
+private val MaterialDefaultTypography =
     Typography(
         displayLarge =
             TextStyle(
@@ -129,3 +268,5 @@ val SpooferTypography =
                 letterSpacing = 0.5.sp,
             ),
     )
+
+val SpooferTypography = buildSpooferTypography(iosFeel = true)

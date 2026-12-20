@@ -4,8 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.spooferpro.data.AppUpdateManager
 import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.data.SpooferBackupManager
+import com.spooferpro.data.SpooferUiPreferences
 import com.spooferpro.data.UpdateCheckResult
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +23,7 @@ class SettingsViewModel
     constructor(
         private val prefs: PreferencesDataStore,
         private val appUpdateManager: AppUpdateManager,
+        private val backupManager: SpooferBackupManager,
     ) : ViewModel() {
         val gpsUpdateInterval: StateFlow<Long> =
             prefs.gpsUpdateInterval
@@ -39,6 +43,82 @@ class SettingsViewModel
 
         val darkTheme: StateFlow<Boolean> =
             prefs.darkTheme
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val uiPreferences: StateFlow<SpooferUiPreferences> =
+            prefs.uiPreferences
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SpooferUiPreferences())
+
+        val themeId: StateFlow<String> =
+            prefs.themeId
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "CUPERTINO")
+
+        val appearanceMode: StateFlow<String> =
+            prefs.appearanceMode
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "SYSTEM")
+
+        val iosFeelEnabled: StateFlow<Boolean> =
+            prefs.iosFeelEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val compactPostSpoofHud: StateFlow<Boolean> =
+            prefs.compactPostSpoofHud
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val autoCollapseSheetOnStart: StateFlow<Boolean> =
+            prefs.autoCollapseSheetOnStart
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val hapticsEnabled: StateFlow<Boolean> =
+            prefs.hapticsEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val keepScreenOn: StateFlow<Boolean> =
+            prefs.keepScreenOn
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val confirmStopSpoofing: StateFlow<Boolean> =
+            prefs.confirmStopSpoofing
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val maskCoordinates: StateFlow<Boolean> =
+            prefs.maskCoordinates
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val mapFollowMode: StateFlow<Boolean> =
+            prefs.mapFollowMode
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val reducedMotion: StateFlow<Boolean> =
+            prefs.reducedMotion
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val autoHoldOnArrival: StateFlow<Boolean> =
+            prefs.autoHoldOnArrival
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val speedUnitMph: StateFlow<Boolean> =
+            prefs.speedUnitMph
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val showDiagnosticsOverlay: StateFlow<Boolean> =
+            prefs.showDiagnosticsOverlay
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+        val indoorWanderEnabled: StateFlow<Boolean> =
+            prefs.indoorWanderEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val indoorWanderRadiusMeters: StateFlow<Float> =
+            prefs.indoorWanderRadiusMeters
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 15f)
+
+        val jumpGuardEnabled: StateFlow<Boolean> =
+            prefs.jumpGuardEnabled
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+        val adaptiveRoadSpeedEnabled: StateFlow<Boolean> =
+            prefs.adaptiveRoadSpeedEnabled
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
         val googleMapsApiKey: StateFlow<String> =
@@ -75,6 +155,12 @@ class SettingsViewModel
         private val _isCheckingUpdate = MutableStateFlow(false)
         val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
 
+        private val _backupStatusMessage = MutableStateFlow<String?>(null)
+        val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
+
+        private val _isBackupBusy = MutableStateFlow(false)
+        val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
         fun setGpsUpdateInterval(ms: Long) {
             viewModelScope.launch { prefs.setGpsUpdateInterval(ms) }
         }
@@ -93,6 +179,126 @@ class SettingsViewModel
 
         fun setDarkTheme(enabled: Boolean) {
             viewModelScope.launch { prefs.setDarkTheme(enabled) }
+        }
+
+        fun setThemeId(id: String) {
+            viewModelScope.launch { prefs.setThemeId(id) }
+        }
+
+        fun setAppearanceMode(mode: String) {
+            viewModelScope.launch { prefs.setAppearanceMode(mode) }
+        }
+
+        fun setIosFeelEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setIosFeelEnabled(enabled) }
+        }
+
+        fun setCompactPostSpoofHud(enabled: Boolean) {
+            viewModelScope.launch { prefs.setCompactPostSpoofHud(enabled) }
+        }
+
+        fun setAutoCollapseSheetOnStart(enabled: Boolean) {
+            viewModelScope.launch { prefs.setAutoCollapseSheetOnStart(enabled) }
+        }
+
+        fun setHapticsEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setHapticsEnabled(enabled) }
+        }
+
+        fun setKeepScreenOn(enabled: Boolean) {
+            viewModelScope.launch { prefs.setKeepScreenOn(enabled) }
+        }
+
+        fun setConfirmStopSpoofing(enabled: Boolean) {
+            viewModelScope.launch { prefs.setConfirmStopSpoofing(enabled) }
+        }
+
+        fun setMaskCoordinates(enabled: Boolean) {
+            viewModelScope.launch { prefs.setMaskCoordinates(enabled) }
+        }
+
+        fun setMapFollowMode(enabled: Boolean) {
+            viewModelScope.launch { prefs.setMapFollowMode(enabled) }
+        }
+
+        fun setReducedMotion(enabled: Boolean) {
+            viewModelScope.launch { prefs.setReducedMotion(enabled) }
+        }
+
+        fun setAutoHoldOnArrival(enabled: Boolean) {
+            viewModelScope.launch { prefs.setAutoHoldOnArrival(enabled) }
+        }
+
+        fun setSpeedUnitMph(enabled: Boolean) {
+            viewModelScope.launch { prefs.setSpeedUnitMph(enabled) }
+        }
+
+        fun setShowDiagnosticsOverlay(enabled: Boolean) {
+            viewModelScope.launch { prefs.setShowDiagnosticsOverlay(enabled) }
+        }
+
+        fun setIndoorWanderEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setIndoorWanderEnabled(enabled) }
+        }
+
+        fun setIndoorWanderRadiusMeters(meters: Float) {
+            viewModelScope.launch { prefs.setIndoorWanderRadiusMeters(meters) }
+        }
+
+        fun setJumpGuardEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setJumpGuardEnabled(enabled) }
+        }
+
+        fun setAdaptiveRoadSpeedEnabled(enabled: Boolean) {
+            viewModelScope.launch { prefs.setAdaptiveRoadSpeedEnabled(enabled) }
+        }
+
+        suspend fun exportBackupJson(): String = backupManager.exportBackupJson()
+
+        fun reportBackupStatus(message: String) {
+            _backupStatusMessage.value = message
+        }
+
+        fun clearBackupStatus() {
+            _backupStatusMessage.value = null
+        }
+
+        fun importBackupJson(rawJson: String) {
+            viewModelScope.launch {
+                _isBackupBusy.value = true
+                try {
+                    val result = backupManager.importBackupJson(rawJson)
+                    result.fold(
+                        onSuccess = { summary ->
+                            val extras =
+                                buildList {
+                                    if (summary.favoritesAdded > 0) add("${summary.favoritesAdded} favorites")
+                                    if (summary.routinesAdded > 0) add("${summary.routinesAdded} routines")
+                                    if (summary.restoredHome) add("Home")
+                                    if (summary.restoredWork) add("Work")
+                                }
+                            val detail =
+                                if (extras.isEmpty()) {
+                                    "Preferences restored"
+                                } else {
+                                    "Restored ${extras.joinToString(", ")} + preferences"
+                                }
+                            _backupStatusMessage.value = detail
+                        },
+                        onFailure = { err ->
+                            _backupStatusMessage.value = "Import failed: ${err.message ?: "Invalid backup"}"
+                        },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    _isBackupBusy.value = false
+                }
+            }
+        }
+
+        fun resetUiPreferencesToDefaults() {
+            viewModelScope.launch { prefs.resetUiPreferencesToDefaults() }
         }
 
         fun setGoogleMapsApiKey(apiKey: String) {

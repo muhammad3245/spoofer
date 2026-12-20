@@ -17,13 +17,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsTransit
@@ -32,18 +32,12 @@ import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,24 +47,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.spooferpro.data.db.SpoofHistoryEntity
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.ui.component.CupertinoDivider
+import com.spooferpro.ui.component.CupertinoGroupedCard
+import com.spooferpro.ui.component.CupertinoSectionHeader
+import com.spooferpro.ui.component.CupertinoSegmentedControl
+import com.spooferpro.ui.component.CupertinoTopBar
+import com.spooferpro.ui.theme.LocalIosFeelEnabled
+import com.spooferpro.ui.theme.LocalSpooferColors
 import com.spooferpro.viewmodel.HistoryViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class HistoryFilterOption(val modeKey: String?, val label: String) {
+    ALL(null, "All"),
+    STATIC(SpoofMode.STATIC.name, "Static"),
+    DIRECTIONS(SpoofMode.DIRECTIONS.name, "Route"),
+    TRANSIT(SpoofMode.TRANSIT.name, "Transit"),
+    JOYSTICK(SpoofMode.JOYSTICK.name, "Joystick"),
+}
+
 @Composable
 fun HistoryScreen(
     onBack: () -> Unit,
     onSelectEntry: (SpoofHistoryEntity) -> Unit,
     viewModel: HistoryViewModel = hiltViewModel(),
+    maskCoordinates: Boolean = false,
 ) {
+    val colors = LocalSpooferColors.current
     val entries by viewModel.historyEntries.collectAsState()
     val currentFilter by viewModel.currentFilter.collectAsState()
     var showClearDialog by remember { mutableStateOf(false) }
@@ -92,18 +104,20 @@ fun HistoryScreen(
         }
 
     Scaffold(
+        containerColor = colors.bg,
         topBar = {
-            TopAppBar(
-                title = { Text("History") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
+            CupertinoTopBar(
+                title = "History",
+                backLabel = "Map",
+                onBack = onBack,
+                trailing = {
                     if (entries.isNotEmpty()) {
                         IconButton(onClick = { exportGpxLauncher.launch("spooferpro-history.gpx") }) {
-                            Icon(Icons.Default.Download, contentDescription = "Export GPX")
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "Export GPX",
+                                tint = colors.accent,
+                            )
                         }
                     }
                     AnimatedVisibility(
@@ -112,113 +126,84 @@ fun HistoryScreen(
                         exit = fadeOut(),
                     ) {
                         IconButton(onClick = { showClearDialog = true }) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = "Clear All")
+                            Icon(
+                                Icons.Default.DeleteSweep,
+                                contentDescription = "Clear All",
+                                tint = colors.negative,
+                            )
                         }
                     }
                 },
             )
         },
     ) { innerPadding ->
+        val selectedFilterOption =
+            HistoryFilterOption.entries.firstOrNull { it.modeKey == currentFilter }
+                ?: HistoryFilterOption.ALL
+
         LazyColumn(
             modifier =
                 Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    item {
-                        FilterChip(
-                            selected = currentFilter == null,
-                            onClick = { viewModel.setFilter(null) },
-                            label = { Text("All") },
-                            colors =
-                                FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                        )
-                    }
-                    SpoofMode.entries.forEach { mode ->
-                        item {
-                            FilterChip(
-                                selected = currentFilter == mode.name,
-                                onClick = { viewModel.setFilter(mode.name) },
-                                label = {
-                                    Text(
-                                        when (mode) {
-                                            SpoofMode.STATIC -> "Static"
-                                            SpoofMode.DIRECTIONS -> "Directions"
-                                            SpoofMode.TRANSIT -> "Transit"
-                                            SpoofMode.JOYSTICK -> "Joystick"
-                                        },
-                                    )
-                                },
-                                colors =
-                                    FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    ),
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
+                CupertinoSegmentedControl(
+                    options = HistoryFilterOption.entries,
+                    selected = selectedFilterOption,
+                    onSelect = { viewModel.setFilter(it.modeKey) },
+                    label = { it.label },
+                )
             }
 
             if (entries.isEmpty()) {
                 item {
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CupertinoGroupedCard(padding = 32.dp) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Icon(
                                 Icons.Default.Schedule,
                                 contentDescription = null,
-                                modifier = Modifier.size(48.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(44.dp),
+                                tint = colors.textMuted,
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
                                 text = "No spoofing history",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.textPrimary,
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Start spoofing to see your sessions here",
+                                text = "Start spoofing to see your sessions here.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                color = colors.textSecondary,
                             )
                         }
                     }
                 }
             } else {
-                items(entries, key = { it.id }) { entry ->
-                    HistoryItem(
-                        entry = entry,
-                        onClick = { onSelectEntry(entry) },
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .animateItem(),
-                    )
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.padding(start = 72.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
+                item {
+                    CupertinoSectionHeader("SESSIONS (${entries.size})")
+                    CupertinoGroupedCard {
+                        entries.forEachIndexed { index, entry ->
+                            HistoryItem(
+                                entry = entry,
+                                maskCoordinates = maskCoordinates,
+                                onClick = { onSelectEntry(entry) },
+                            )
+                            if (index < entries.lastIndex) {
+                                CupertinoDivider(startIndent = 64.dp)
+                            }
+                        }
+                    }
                 }
 
-                item { Spacer(Modifier.height(8.dp)) }
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
@@ -226,20 +211,25 @@ fun HistoryScreen(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Clear All History") },
-            text = { Text("This will permanently delete all spoofing history entries.") },
+            containerColor = colors.cardElevated,
+            title = { Text("Clear All History", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "This will permanently delete all spoofing history entries.",
+                    color = colors.textSecondary,
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.clearAll()
                     showClearDialog = false
                 }) {
-                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                    Text("Clear", color = colors.negative)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = colors.accent)
                 }
             },
         )
@@ -249,9 +239,12 @@ fun HistoryScreen(
 @Composable
 private fun HistoryItem(
     entry: SpoofHistoryEntity,
+    maskCoordinates: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalSpooferColors.current
+    val iosFeel = LocalIosFeelEnabled.current
     val modeIcon =
         when (entry.mode) {
             "STATIC" -> Icons.Default.LocationOn
@@ -260,74 +253,91 @@ private fun HistoryItem(
             "JOYSTICK" -> Icons.Default.Gamepad
             else -> Icons.Default.LocationOn
         }
-    val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
+    val badgeColor =
+        when (entry.mode) {
+            "STATIC" -> colors.accent
+            "DIRECTIONS" -> colors.positive
+            "TRANSIT" -> colors.warning
+            else -> colors.accent
+        }
+    val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
     val duration =
         entry.endTime?.let { end ->
-            val seconds = (end - entry.startTime) / 1000
+            val seconds = ((end - entry.startTime) / 1000).coerceAtLeast(0L)
             if (seconds >= 3600) {
-                "${seconds / 3600}h ${(seconds % 3600) / 60}min"
+                "${seconds / 3600}h ${(seconds % 3600) / 60}m"
             } else {
                 "${seconds / 60} min"
             }
         } ?: "In progress"
 
-    val modeLabel = entry.mode.lowercase().replaceFirstChar { it.uppercase() }
+    val modeLabel = entry.mode.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
     val displayTitle =
         entry.destinationName?.takeIf { it.isNotBlank() }
-            ?: "%.4f, %.4f".format(entry.targetLatitude, entry.targetLongitude)
+            ?: if (maskCoordinates) {
+                "••.••••, ••.••••"
+            } else {
+                String.format(Locale.US, "%.4f, %.4f", entry.targetLatitude, entry.targetLongitude)
+            }
 
-    ListItem(
-        modifier = modifier.clickable(onClick = onClick),
-        headlineContent = {
+    Row(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (iosFeel) badgeColor else colors.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                modeIcon,
+                contentDescription = null,
+                tint = if (iosFeel) Color.White else badgeColor,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = modeLabel.uppercase(Locale.US),
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeColor,
+            )
             Text(
                 text = displayTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = colors.textPrimary,
             )
-        },
-        supportingContent = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(duration)
-                Text("•")
-                Text(dateFormat.format(Date(entry.startTime)))
-            }
-        },
-        overlineContent = {
-            Text(modeLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        },
-        leadingContent = {
-            Box(
-                modifier =
-                    Modifier
-                        .size(40.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    modeIcon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        },
-        trailingContent = {
-            entry.distanceTraveled?.let { dist ->
-                Text(
-                    text = if (dist >= 1000) "%.1f km".format(dist / 1000) else "%.0f m".format(dist),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        colors =
-            ListItemDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.background,
-            ),
-    )
+            Text(
+                text = "$duration · ${dateFormat.format(Date(entry.startTime))}",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        entry.distanceTraveled?.let { dist ->
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text =
+                    if (dist >= 1000) {
+                        String.format(Locale.US, "%.1f km", dist / 1000)
+                    } else {
+                        String.format(Locale.US, "%.0f m", dist)
+                    },
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = colors.textSecondary,
+            )
+        }
+    }
 }

@@ -1,7 +1,9 @@
 package com.spooferpro
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,27 +26,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.AppUpdateManager
 import com.spooferpro.data.LocationLinkParser
 import com.spooferpro.data.PreferencesDataStore
+import com.spooferpro.data.SpooferUiPreferences
 import com.spooferpro.data.TransitSessionHolder
 import com.spooferpro.data.UpdateCheckResult
 import com.spooferpro.navigation.NavGraph
 import com.spooferpro.service.MockLocationService
+import com.spooferpro.ui.theme.AppThemeId
+import com.spooferpro.ui.theme.AppearanceMode
+import com.spooferpro.ui.theme.LocalSpooferColors
 import com.spooferpro.ui.theme.SpooferTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 
@@ -66,17 +78,32 @@ class MainActivity : ComponentActivity() {
         handleLocationIntent(intent)
 
         setContent {
-            val darkTheme by prefsDataStore.darkTheme
-                .collectAsState(initial = true)
+            val uiPrefs by prefsDataStore.uiPreferences
+                .collectAsState(initial = SpooferUiPreferences())
 
-            SpooferTheme(darkTheme = darkTheme) {
+            LaunchedEffect(uiPrefs.keepScreenOn) {
+                if (uiPrefs.keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            SpooferTheme(
+                themeId = AppThemeId.fromName(uiPrefs.themeId),
+                appearanceMode = AppearanceMode.fromName(uiPrefs.appearanceMode),
+                iosFeelEnabled = uiPrefs.iosFeelEnabled,
+                hapticsEnabled = uiPrefs.hapticsEnabled,
+                reducedMotion = uiPrefs.reducedMotion,
+                darkTheme = uiPrefs.darkTheme,
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
+                    color = LocalSpooferColors.current.bg,
                 ) {
                     RequestPermissions()
                     LaunchAutoUpdater(prefsDataStore, appUpdateManager)
-                    NavGraph()
+                    NavGraph(maskCoordinates = uiPrefs.maskCoordinates)
                 }
             }
         }
@@ -92,11 +119,47 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(MockLocationService.EXTRA_CHANGE_DESTINATION, false)) {
             intent.removeExtra(MockLocationService.EXTRA_CHANGE_DESTINATION)
             transitSessionHolder.requestChangeDestination()
-            startService(
-                Intent(this, MockLocationService::class.java).apply {
-                    action = MockLocationService.ACTION_CONFIRM_KEEP_SPOOFING
-                },
-            )
+            if (MockLocationService.isActive.value) {
+                runCatching {
+                    startService(
+                        Intent(this, MockLocationService::class.java).apply {
+                            action = MockLocationService.ACTION_CONFIRM_KEEP_SPOOFING
+                        },
+                    )
+                }
+            }
+            return
+        }
+        if (intent.action == MockLocationService.ACTION_SHORTCUT_HOME ||
+            intent.action == MockLocationService.ACTION_SHORTCUT_WORK
+        ) {
+            val isHome = intent.action == MockLocationService.ACTION_SHORTCUT_HOME
+            lifecycleScope.launch {
+                val place =
+                    runCatching {
+                        if (isHome) prefsDataStore.homePlace.first() else prefsDataStore.workPlace.first()
+                    }.getOrNull()
+                if (place == null) {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        if (isHome) "Pin a Home location first" else "Pin a Work location first",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                    return@launch
+                }
+                val target = LatLng(place.latitude, place.longitude)
+                transitSessionHolder.postSharedLocation(target)
+                val serviceIntent =
+                    Intent(this@MainActivity, MockLocationService::class.java).apply {
+                        action = MockLocationService.ACTION_SET_STATIC
+                        putExtra(MockLocationService.EXTRA_LATITUDE, place.latitude)
+                        putExtra(MockLocationService.EXTRA_LONGITUDE, place.longitude)
+                        putExtra(MockLocationService.EXTRA_LABEL, place.label)
+                    }
+                runCatching {
+                    ContextCompat.startForegroundService(this@MainActivity, serviceIntent)
+                }
+            }
             return
         }
         val candidateText =
@@ -118,6 +181,7 @@ private fun LaunchAutoUpdater(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainScope = rememberCoroutineScope()
     var availableUpdate by remember { mutableStateOf<UpdateCheckResult.UpdateAvailable?>(null) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var isDownloading by remember { mutableStateOf(false) }
@@ -154,7 +218,9 @@ private fun LaunchAutoUpdater(
                 downloadProgress = 0f
                 val file =
                     appUpdateManager.downloadApk(url, check.versionTag) { prog ->
-                        downloadProgress = prog
+                        mainScope.launch(Dispatchers.Main) {
+                            downloadProgress = prog
+                        }
                     }
                 isDownloading = false
                 downloadedApk = file
@@ -250,15 +316,17 @@ private fun LaunchAutoUpdater(
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
 private fun RequestPermissions() {
-    val permissionsState =
-        rememberMultiplePermissionsState(
-            permissions =
-                listOf(
-                    android.Manifest.permission.ACCESS_FINE_LOCATION,
-                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
-                    android.Manifest.permission.POST_NOTIFICATIONS,
-                ),
-        )
+    val permissions =
+        remember {
+            buildList {
+                add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(android.Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    val permissionsState = rememberMultiplePermissionsState(permissions = permissions)
 
     LaunchedEffect(Unit) {
         permissionsState.launchMultiplePermissionRequest()

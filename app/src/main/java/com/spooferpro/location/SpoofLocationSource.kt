@@ -1,6 +1,8 @@
 package com.spooferpro.location
 
 import android.location.Location
+import android.os.Handler
+import android.os.Looper
 import com.google.android.gms.maps.LocationSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,9 +22,12 @@ class SpoofLocationSource
     constructor(
         private val realLocationProvider: RealLocationProvider,
     ) : LocationSource {
+        private val mainHandler = Handler(Looper.getMainLooper())
         private var scope: CoroutineScope? = null
         private var realRelayJob: Job? = null
         private var speedCollectionJob: Job? = null
+
+        @Volatile
         private var listener: LocationSource.OnLocationChangedListener? = null
 
         @Volatile
@@ -53,17 +58,26 @@ class SpoofLocationSource
             speed: Float = 0f,
             altitude: Double = 350.0,
         ) {
+            if (!latitude.isFinite() || !longitude.isFinite() ||
+                latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+            ) {
+                return
+            }
             val location =
                 Location("spoof").apply {
                     this.latitude = latitude
                     this.longitude = longitude
                     this.bearing = MockLocationProvider.normalizeBearing(bearing)
-                    this.speed = speed
-                    this.altitude = altitude
+                    this.speed = if (speed.isFinite() && speed >= 0f) speed else 0f
+                    this.altitude = if (altitude.isFinite()) altitude else 350.0
                     this.accuracy = 2.0f
                     this.time = System.currentTimeMillis()
                 }
-            listener?.onLocationChanged(location)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                listener?.onLocationChanged(location)
+            } else {
+                mainHandler.post { listener?.onLocationChanged(location) }
+            }
         }
 
         fun enterSpoofMode() {
@@ -101,9 +115,10 @@ class SpoofLocationSource
         fun start() {
             if (isSpoofingActive || !realLocationProvider.hasLocationPermission()) return
             scope?.cancel()
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            val newScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            scope = newScope
             speedCollectionJob =
-                scope!!.launch {
+                newScope.launch {
                     realLocationProvider.getLocationUpdatesWithSpeed(1000).collect { result ->
                         _realLocation.value = result.location
                         val speedMs = result.speedMs

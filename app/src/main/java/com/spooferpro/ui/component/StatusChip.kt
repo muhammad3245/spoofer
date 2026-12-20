@@ -11,17 +11,30 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.ui.theme.LocalIosFeelEnabled
+import com.spooferpro.ui.theme.LocalReducedMotion
+import com.spooferpro.ui.theme.LocalSpooferColors
+import java.util.Locale
 
 @Composable
 fun StatusChip(
@@ -30,56 +43,100 @@ fun StatusChip(
     isActive: Boolean,
     isPaused: Boolean = false,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
+    val colors = LocalSpooferColors.current
+    val iosFeel = LocalIosFeelEnabled.current
+    val reducedMotion = LocalReducedMotion.current
+    val dur = if (reducedMotion) 0 else 260
+
     AnimatedVisibility(
         visible = isActive,
-        enter =
-            fadeIn(animationSpec = tween(300)) +
-                slideInVertically(animationSpec = tween(300)),
-        exit =
-            fadeOut(animationSpec = tween(300)) +
-                slideOutVertically(animationSpec = tween(300)),
+        enter = fadeIn(animationSpec = tween(dur)) + slideInVertically(animationSpec = tween(dur)),
+        exit = fadeOut(animationSpec = tween(dur)) + slideOutVertically(animationSpec = tween(dur)),
         modifier = modifier,
     ) {
-        AssistChip(
-            onClick = {},
-            label = {
-                val statusPrefix = if (isPaused) "${modeLabel(mode)} (Paused)" else modeLabel(mode)
-                Text(
-                    "$statusPrefix • ${formatElapsed(elapsedSeconds)}",
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            },
-            leadingIcon = {
-                PulsingDot(isPaused = isPaused)
-            },
-            colors =
-                AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    leadingIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            shape = androidx.compose.foundation.shape.CircleShape,
-            border = null,
-            modifier = Modifier.height(32.dp),
-        )
+        val statusPrefix = if (isPaused) "${modeLabel(mode)} • Hold" else modeLabel(mode)
+        val labelText = "$statusPrefix • ${formatElapsed(elapsedSeconds)}"
+
+        if (iosFeel) {
+            CupertinoLiquidGlassSurface(
+                shape = CircleShape,
+                isClear = true,
+                modifier =
+                    Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(CircleShape)
+                        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PulsingDot(isPaused = isPaused, reducedMotion = reducedMotion)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = labelText,
+                        style =
+                            MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        } else {
+            AssistChip(
+                onClick = { onClick?.invoke() },
+                label = {
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    )
+                },
+                leadingIcon = {
+                    PulsingDot(isPaused = isPaused, reducedMotion = reducedMotion)
+                },
+                colors =
+                    AssistChipDefaults.assistChipColors(
+                        containerColor = colors.accentSoft,
+                        labelColor = colors.textPrimary,
+                        leadingIconContentColor = colors.accent,
+                    ),
+                shape = CircleShape,
+                border = null,
+                modifier = Modifier.heightIn(min = 34.dp),
+            )
+        }
     }
 }
 
 @Composable
-private fun PulsingDot(isPaused: Boolean = false) {
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.8f,
-        targetValue = if (isPaused) 0.8f else 1.2f,
-        animationSpec =
-            infiniteRepeatable(
-                animation = tween(800),
-                repeatMode = RepeatMode.Reverse,
-            ),
-        label = "pulse_scale",
-    )
-    val dotColor = if (isPaused) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+private fun PulsingDot(
+    isPaused: Boolean = false,
+    reducedMotion: Boolean = false,
+) {
+    val colors = LocalSpooferColors.current
+    val scale =
+        if (isPaused || reducedMotion) {
+            1.0f
+        } else {
+            val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+            val animated by infiniteTransition.animateFloat(
+                initialValue = 0.82f,
+                targetValue = 1.22f,
+                animationSpec =
+                    infiniteRepeatable(
+                        animation = tween(800),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                label = "pulse_scale",
+            )
+            animated
+        }
+    val dotColor = if (isPaused) colors.warning else colors.positive
 
     Canvas(modifier = Modifier.size(8.dp)) {
         drawCircle(color = dotColor, radius = size.minDimension / 2 * scale)
@@ -89,14 +146,15 @@ private fun PulsingDot(isPaused: Boolean = false) {
 private fun modeLabel(mode: SpoofMode): String =
     when (mode) {
         SpoofMode.STATIC -> "Static"
-        SpoofMode.DIRECTIONS -> "Directions"
+        SpoofMode.DIRECTIONS -> "Route"
         SpoofMode.TRANSIT -> "Transit"
         SpoofMode.JOYSTICK -> "Joystick"
     }
 
 private fun formatElapsed(seconds: Long): String {
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return String.format("%02d:%02d:%02d", h, m, s)
+    val safe = seconds.coerceAtLeast(0L)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }

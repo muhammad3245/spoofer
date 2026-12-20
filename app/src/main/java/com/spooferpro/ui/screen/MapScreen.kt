@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -15,6 +16,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,35 +43,33 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetScaffold
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SmallFloatingActionButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
@@ -79,12 +86,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -92,20 +103,36 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.android.gms.maps.model.LatLng
 import com.spooferpro.data.GpxRouteManager
+import com.spooferpro.model.PinnedPlace
 import com.spooferpro.model.SpeedMode
 import com.spooferpro.model.SpoofMode
+import com.spooferpro.model.TransitItinerary
 import com.spooferpro.model.TransitTimingMode
+import com.spooferpro.model.TransportMode
+import com.spooferpro.ui.component.CupertinoFloatingBanner
+import com.spooferpro.ui.component.CupertinoGroupedCard
+import com.spooferpro.ui.component.CupertinoIconOrb
+import com.spooferpro.ui.component.CupertinoLiquidGlassSurface
+import com.spooferpro.ui.component.CupertinoPillButton
+import com.spooferpro.ui.component.CupertinoSegmentedControl
+import com.spooferpro.ui.component.CupertinoSheetGrabber
 import com.spooferpro.ui.component.JoystickOverlay
 import com.spooferpro.ui.component.LocationInputField
 import com.spooferpro.ui.component.LocationSearchBar
 import com.spooferpro.ui.component.MockLocationSetupDialog
+import com.spooferpro.ui.component.PillButtonStyle
 import com.spooferpro.ui.component.SpooferMapView
 import com.spooferpro.ui.component.StatusChip
+import com.spooferpro.ui.theme.LocalHapticsEnabled
+import com.spooferpro.ui.theme.LocalIosFeelEnabled
+import com.spooferpro.ui.theme.LocalReducedMotion
+import com.spooferpro.ui.theme.LocalSpooferColors
 import com.spooferpro.usecase.SpeedSimulationUseCase
 import com.spooferpro.viewmodel.FavoritesViewModel
 import com.spooferpro.viewmodel.MapPinTarget
 import com.spooferpro.viewmodel.MapViewModel
 import com.spooferpro.viewmodel.SpoofViewModel
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -174,9 +201,16 @@ fun MapScreen(
     val showLiveVehicles by spoofViewModel.showLiveVehicles.collectAsState()
     val isLoadingLiveVehicles by spoofViewModel.isLoadingVehicles.collectAsState()
     val routines by spoofViewModel.routines.collectAsState()
+    val pendingJumpWarning by spoofViewModel.pendingJumpWarning.collectAsState()
+    val dayTripStatus by spoofViewModel.dayTripStatus.collectAsState()
 
     val favorites by favoriteViewModel.favorites.collectAsState()
+    val uiPrefs by mapViewModel.uiPreferences.collectAsState()
 
+    val colors = LocalSpooferColors.current
+    val iosFeel = LocalIosFeelEnabled.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val reducedMotion = LocalReducedMotion.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
@@ -186,6 +220,7 @@ fun MapScreen(
     var showNearbySheet by remember { mutableStateOf(false) }
     var showRoutinesSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showConfirmStopDialog by remember { mutableStateOf(false) }
     var saveDialogName by remember { mutableStateOf("") }
     var pendingTeleportGuard by remember { mutableStateOf<Triple<LatLng, String, Double>?>(null) }
     val favoritesSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -298,7 +333,10 @@ fun MapScreen(
                         } else {
                             0.0
                         }
-                    if (distM > 500.0) {
+                    if (isSpoofing && uiPrefs.jumpGuardEnabled && distM > 2000.0) {
+                        mapViewModel.setTarget(target, targetAddress.takeIf { it.isNotBlank() })
+                        spoofViewModel.startStaticSpoof(target, targetAddress)
+                    } else if (distM > 500.0) {
                         pendingTeleportGuard = Triple(target, targetAddress, distM)
                     } else {
                         mapViewModel.setTarget(target, targetAddress.takeIf { it.isNotBlank() })
@@ -379,12 +417,20 @@ fun MapScreen(
                 SpoofMode.JOYSTICK -> true
             }
 
+    val requestStopSpoofing: () -> Unit = {
+        if (uiPrefs.confirmStopSpoofing) {
+            showConfirmStopDialog = true
+        } else {
+            spoofViewModel.stopSpoofing()
+        }
+    }
+
     val onStartStop: () -> Unit = {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         if (!isSpoofing || hasChainableTarget) {
             startSelectedSpoof()
         } else {
-            spoofViewModel.stopSpoofing()
+            requestStopSpoofing()
         }
     }
 
@@ -399,7 +445,12 @@ fun MapScreen(
         }
     }
 
+    var wasSpoofing by remember { mutableStateOf(false) }
     LaunchedEffect(isSpoofing) {
+        if (isSpoofing && !wasSpoofing && uiPrefs.autoCollapseSheetOnStart) {
+            runCatching { scaffoldState.bottomSheetState.partialExpand() }
+        }
+        wasSpoofing = isSpoofing
         if (isSpoofing && currentSpoofedLocation != null) {
             cameraTarget = currentSpoofedLocation
             cameraZoom = 16.5f
@@ -436,9 +487,20 @@ fun MapScreen(
         }
     }
 
-    LaunchedEffect(isJoystickActive, currentSpoofedLocation) {
-        if (isJoystickActive && currentSpoofedLocation != null) {
-            cameraTarget = currentSpoofedLocation
+    var lastFollowedLocation by remember { mutableStateOf<LatLng?>(null) }
+    LaunchedEffect(isSpoofing, currentSpoofedLocation, uiPrefs.mapFollowMode) {
+        val loc = currentSpoofedLocation ?: return@LaunchedEffect
+        if (!isSpoofing || !uiPrefs.mapFollowMode) {
+            lastFollowedLocation = null
+            return@LaunchedEffect
+        }
+        val prev = lastFollowedLocation
+        val movedEnough =
+            prev == null ||
+                SpeedSimulationUseCase.distanceBetween(prev, loc) >= 25.0
+        if (movedEnough) {
+            lastFollowedLocation = loc
+            cameraTarget = loc
             cameraNonce++
         }
     }
@@ -447,14 +509,15 @@ fun MapScreen(
         if (isJoystickActive) spoofViewModel.updateJoystickSpeed(joySpeedKmh / 3.6f)
     }
 
-    val isDarkMap = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isDarkMap = colors.isDark
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
         sheetPeekHeight = 84.dp,
-        sheetShape = MaterialTheme.shapes.extraLarge,
-        sheetContainerColor = MaterialTheme.colorScheme.surface,
-        containerColor = MaterialTheme.colorScheme.background,
+        sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        sheetContainerColor = if (iosFeel) colors.bg else colors.card,
+        sheetDragHandle = { CupertinoSheetGrabber() },
+        containerColor = colors.bg,
         sheetContent = {
             BottomSheetContent(
                 selectedMode = selectedMode,
@@ -583,6 +646,10 @@ fun MapScreen(
                     mapViewModel.pinWork(ll, lbl)
                     Toast.makeText(context, "Pinned School / Work", Toast.LENGTH_SHORT).show()
                 },
+                speedUnitMph = uiPrefs.speedUnitMph,
+                maskCoordinates = uiPrefs.maskCoordinates,
+                onClearRouteError = { spoofViewModel.clearRouteError() },
+                onClearTransitError = { spoofViewModel.clearTransitError() },
             )
         },
     ) { _ ->
@@ -603,9 +670,9 @@ fun MapScreen(
                 cameraZoom = cameraZoom,
                 cameraNonce = cameraNonce,
                 pulseRadius = pulseRadius,
-                primaryColor = MaterialTheme.colorScheme.primary,
+                primaryColor = colors.accent,
                 onMapClick = { latLng ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     mapViewModel.updateCameraCenter(latLng)
                     val isRoutingMode = selectedMode == SpoofMode.DIRECTIONS || selectedMode == SpoofMode.TRANSIT
                     if (isRoutingMode && mapPinTarget == MapPinTarget.ORIGIN) {
@@ -640,13 +707,18 @@ fun MapScreen(
 
                 if (homePlace != null || workPlace != null) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         homePlace?.let { home ->
                             val homeLl = LatLng(home.latitude, home.longitude)
-                            AssistChip(
+                            QuickPlaceGlassPill(
+                                label = "Transit Home",
+                                icon = Icons.Default.Home,
                                 onClick = {
+                                    if (hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     val orig = currentSpoofedLocation ?: originLatLng
                                     if (orig != null) mapViewModel.setOrigin(orig)
                                     mapViewModel.setTarget(homeLl, home.label)
@@ -655,14 +727,17 @@ fun MapScreen(
                                     cameraZoom = 14.5f
                                     cameraNonce++
                                 },
-                                leadingIcon = { Icon(Icons.Default.Home, null, Modifier.size(16.dp)) },
-                                label = { Text("Transit Home") },
                             )
                         }
                         workPlace?.let { work ->
                             val workLl = LatLng(work.latitude, work.longitude)
-                            AssistChip(
+                            QuickPlaceGlassPill(
+                                label = "Transit ${work.label.substringBefore(",")}",
+                                icon = Icons.Default.Work,
                                 onClick = {
+                                    if (hapticsEnabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     val orig = currentSpoofedLocation ?: originLatLng
                                     if (orig != null) mapViewModel.setOrigin(orig)
                                     mapViewModel.setTarget(workLl, work.label)
@@ -671,8 +746,6 @@ fun MapScreen(
                                     cameraZoom = 14.5f
                                     cameraNonce++
                                 },
-                                leadingIcon = { Icon(Icons.Default.Work, null, Modifier.size(16.dp)) },
-                                label = { Text("Transit ${work.label.substringBefore(",")}") },
                             )
                         }
                     }
@@ -680,396 +753,100 @@ fun MapScreen(
 
                 if (!hasMockPermission || serviceError != null) {
                     Spacer(Modifier.height(8.dp))
-                    Card(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { spoofViewModel.openSetupDialog() },
-                        shape = MaterialTheme.shapes.medium,
-                        colors =
-                            CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                            ),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = serviceError ?: "Enable SpooferPro as Mock Location App in Developer Options",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                )
+                    CupertinoFloatingBanner(
+                        message = serviceError ?: "Enable SpooferPro as Mock Location App in Developer Options",
+                        icon = Icons.Default.Warning,
+                        isError = true,
+                        actionLabel = if (!hasMockPermission) "Setup" else "Dismiss",
+                        onAction = {
+                            if (!hasMockPermission) {
+                                spoofViewModel.openSetupDialog()
+                            } else {
+                                spoofViewModel.clearServiceError()
                             }
-                            TextButton(onClick = { spoofViewModel.openSetupDialog() }) {
-                                Text("Setup", color = MaterialTheme.colorScheme.onErrorContainer)
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
 
                 Spacer(Modifier.height(8.dp))
-                lastKnownSpoofMode?.let { mode ->
-                    StatusChip(
-                        mode = mode,
-                        elapsedSeconds = elapsedSeconds,
-                        isActive = isSpoofing,
-                        isPaused = isPaused,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    lastKnownSpoofMode?.let { mode ->
+                        StatusChip(
+                            mode = mode,
+                            elapsedSeconds = elapsedSeconds,
+                            isActive = isSpoofing,
+                            isPaused = isPaused,
+                            onClick = {
+                                currentSpoofedLocation?.let { loc ->
+                                    cameraTarget = loc
+                                    cameraZoom = 16.5f
+                                    cameraNonce++
+                                }
+                            },
+                        )
+                    }
+                    if (uiPrefs.showDiagnosticsOverlay && (isSpoofing || currentSpoofedLocation != null)) {
+                        DiagnosticsHudPill(
+                            location = currentSpoofedLocation,
+                            speedKmh = currentSpeedKmh,
+                            heading = currentHeading,
+                            speedUnitMph = uiPrefs.speedUnitMph,
+                            maskCoordinates = uiPrefs.maskCoordinates,
+                            followEnabled = uiPrefs.mapFollowMode,
+                            onToggleFollow = { mapViewModel.setMapFollowMode(!uiPrefs.mapFollowMode) },
+                        )
+                    }
+                }
+
+                dayTripStatus?.let { tripText ->
+                    Spacer(Modifier.height(8.dp))
+                    CupertinoFloatingBanner(
+                        message = tripText,
+                        icon = Icons.Default.Route,
+                        isError = false,
+                        actionLabel = "Cancel",
+                        onAction = { spoofViewModel.cancelDayTrip() },
                     )
                 }
 
                 val activeTransitState = transitPlaybackState
                 if (isSpoofing && spoofMode == SpoofMode.TRANSIT && activeTransitState?.isAwaitingBoardTap == true) {
                     Spacer(Modifier.height(8.dp))
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        colors =
-                            CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            ),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                val title =
-                                    if (activeTransitState.isHoldingAtOrigin) {
-                                        "Holding at Origin"
-                                    } else {
-                                        "Waiting for ${activeTransitState.currentLegMode.label} " +
-                                            activeTransitState.currentLine.orEmpty()
-                                    }
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                                val waitDetail =
-                                    if (activeTransitState.isHoldingAtOrigin) {
-                                        val w = activeTransitState.waitRemainingSeconds
-                                        val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
-                                        "Walk out for ${activeTransitState.nextStopName ?: "stop"} in $wStr"
-                                    } else if (activeTransitState.waitRemainingSeconds > 0L) {
-                                        val w = activeTransitState.waitRemainingSeconds
-                                        val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
-                                        "${activeTransitState.nextStopName ?: "Stop"} • in $wStr"
-                                    } else {
-                                        "At ${activeTransitState.nextStopName ?: "Stop"} • Tap when aboard"
-                                    }
-                                Text(
-                                    text = waitDetail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(onClick = { spoofViewModel.confirmBoardTransitVehicle() }) {
-                                Text(
-                                    if (activeTransitState.isHoldingAtOrigin) {
-                                        "Walk Now"
-                                    } else {
-                                        "Start ${activeTransitState.currentLegMode.label}"
-                                    },
-                                )
-                            }
+                    val title =
+                        if (activeTransitState.isHoldingAtOrigin) {
+                            "Holding at Origin"
+                        } else {
+                            "Waiting for ${activeTransitState.currentLegMode.label} " +
+                                activeTransitState.currentLine.orEmpty()
                         }
-                    }
-                }
-
-                if (isSpoofing && hasReachedDestination) {
-                    var nextDestQuery by remember { mutableStateOf("") }
-                    var nextDestLatLng by remember { mutableStateOf<LatLng?>(null) }
-                    var nextDestLabel by remember { mutableStateOf("") }
-                    var nextTravelMode by remember(lastArrivedMode) {
-                        mutableStateOf(
-                            when (lastArrivedMode) {
-                                SpoofMode.TRANSIT -> SpoofMode.TRANSIT
-                                SpoofMode.DIRECTIONS -> SpoofMode.DIRECTIONS
-                                else -> SpoofMode.DIRECTIONS
+                    val waitDetail =
+                        if (activeTransitState.isHoldingAtOrigin) {
+                            val w = activeTransitState.waitRemainingSeconds
+                            val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
+                            "Walk out for ${activeTransitState.nextStopName ?: "stop"} in $wStr"
+                        } else if (activeTransitState.waitRemainingSeconds > 0L) {
+                            val w = activeTransitState.waitRemainingSeconds
+                            val wStr = if (w >= 60L) "${w / 60L}m ${w % 60L}s" else "${w}s"
+                            "${activeTransitState.nextStopName ?: "Stop"} • in $wStr"
+                        } else {
+                            "At ${activeTransitState.nextStopName ?: "Stop"} • Tap when aboard"
+                        }
+                    CupertinoFloatingBanner(
+                        message = "$title — $waitDetail",
+                        icon = Icons.Default.Navigation,
+                        isError = false,
+                        actionLabel =
+                            if (activeTransitState.isHoldingAtOrigin) {
+                                "Walk Now"
+                            } else {
+                                "Board"
                             },
-                        )
-                    }
-
-                    LaunchedEffect(changeDestinationRequested) {
-                        if (changeDestinationRequested) {
-                            nextDestQuery = ""
-                            nextDestLatLng = null
-                            nextDestLabel = ""
-                            spoofViewModel.consumeChangeDestinationRequest()
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        colors =
-                            CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            ),
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            Text(
-                                text =
-                                    if (isAwaitingKeepSpoofing) {
-                                        "Arrived! Keep Spoofing?"
-                                    } else {
-                                        "Reached Destination (Holding Static)"
-                                    },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            val destSummary =
-                                originAddress.ifBlank {
-                                    currentSpoofedLocation?.let {
-                                        String.format("%.4f, %.4f", it.latitude, it.longitude)
-                                    } ?: "spoofed destination"
-                                }
-                            Text(
-                                text = "Current spoofed location: $destSummary",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-
-                            if (isAwaitingKeepSpoofing) {
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { spoofViewModel.confirmKeepSpoofing() },
-                                        colors =
-                                            ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.primary,
-                                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                                            ),
-                                    ) {
-                                        Text("Yes, Keep Spoofing")
-                                    }
-                                    OutlinedButton(onClick = { spoofViewModel.stopSpoofing() }) {
-                                        Text("No, Stop", color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(10.dp))
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.2f),
-                            )
-                            Spacer(Modifier.height(10.dp))
-
-                            Text(
-                                text = "Next Destination (From Here)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Spacer(Modifier.height(6.dp))
-
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                LocationInputField(
-                                    value = nextDestQuery,
-                                    onValueChange = {
-                                        nextDestQuery = it
-                                        if (it != nextDestLabel) nextDestLatLng = null
-                                    },
-                                    onLocationSelected = { latLng, label ->
-                                        nextDestQuery = label
-                                        nextDestLatLng = latLng
-                                        nextDestLabel = label
-                                        val origin = currentSpoofedLocation ?: originLatLng
-                                        if (origin != null) {
-                                            mapViewModel.setOrigin(origin)
-                                            mapViewModel.setTarget(latLng, label)
-                                            if (nextTravelMode == SpoofMode.TRANSIT) {
-                                                mapViewModel.setMode(SpoofMode.TRANSIT)
-                                                spoofViewModel.fetchTransitRoutes(origin, latLng)
-                                            } else if (nextTravelMode == SpoofMode.DIRECTIONS) {
-                                                mapViewModel.setMode(SpoofMode.DIRECTIONS)
-                                                spoofViewModel.fetchRoutePreview(origin, latLng, transportMode)
-                                            }
-                                        }
-                                        cameraTarget = latLng
-                                        cameraZoom = 14.5f
-                                        cameraNonce++
-                                    },
-                                    placeholder = "Enter new destination address...",
-                                    onSearch = { mapViewModel.searchPlaces(it) },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Place,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                )
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    SpoofMode.TRANSIT to "Transit",
-                                    SpoofMode.DIRECTIONS to "Route",
-                                    SpoofMode.STATIC to "Static",
-                                ).forEach { (modeOption, label) ->
-                                    FilterChip(
-                                        selected = nextTravelMode == modeOption,
-                                        onClick = {
-                                            nextTravelMode = modeOption
-                                            val origin = currentSpoofedLocation ?: originLatLng
-                                            val dest = nextDestLatLng
-                                            if (origin != null && dest != null) {
-                                                mapViewModel.setMode(modeOption)
-                                                if (modeOption == SpoofMode.TRANSIT) {
-                                                    spoofViewModel.fetchTransitRoutes(origin, dest)
-                                                } else if (modeOption == SpoofMode.DIRECTIONS) {
-                                                    spoofViewModel.fetchRoutePreview(origin, dest, transportMode)
-                                                }
-                                            }
-                                        },
-                                        label = { Text(label) },
-                                    )
-                                }
-                            }
-
-                            if (nextTravelMode == SpoofMode.TRANSIT) {
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    TransitTimingMode.entries.forEach { timingOption ->
-                                        FilterChip(
-                                            selected = transitTimingMode == timingOption,
-                                            onClick = { mapViewModel.setTransitTimingMode(timingOption) },
-                                            label = { Text(timingOption.label, style = MaterialTheme.typography.labelSmall) },
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (nextTravelMode == SpoofMode.TRANSIT && nextDestLatLng != null) {
-                                Spacer(Modifier.height(6.dp))
-                                if (isLoadingTransit) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            "Finding transit routes from current spoofed location...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        )
-                                    }
-                                } else {
-                                    val previewItin = transitItineraries.getOrNull(selectedTransitIndex)
-                                    if (previewItin != null) {
-                                        val mins = (previewItin.durationSeconds / 60).coerceAtLeast(1)
-                                        Text(
-                                            "Ready: $mins min (${previewItin.source})",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    } else if (transitError != null) {
-                                        Text(
-                                            transitError!!,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val canGoNext =
-                                    nextDestLatLng != null &&
-                                        (nextTravelMode != SpoofMode.TRANSIT || transitItineraries.isNotEmpty())
-                                Button(
-                                    onClick = {
-                                        val dest = nextDestLatLng ?: return@Button
-                                        val origin = currentSpoofedLocation ?: originLatLng ?: return@Button
-                                        mapViewModel.setOrigin(origin)
-                                        mapViewModel.setTarget(dest, nextDestLabel)
-                                        mapViewModel.setMode(nextTravelMode)
-                                        when (nextTravelMode) {
-                                            SpoofMode.TRANSIT -> {
-                                                val itinerary = transitItineraries.getOrNull(selectedTransitIndex)
-                                                if (itinerary != null) {
-                                                    spoofViewModel.startTransitSpoof(
-                                                        itinerary = itinerary,
-                                                        multiplier = transitMultiplier,
-                                                        destinationLabel = nextDestLabel,
-                                                        loopRoute = loopRoute,
-                                                        timingMode = transitTimingMode,
-                                                    )
-                                                }
-                                            }
-                                            SpoofMode.DIRECTIONS -> {
-                                                val effectiveSpeed =
-                                                    if (speedMode == SpeedMode.CURRENT && currentSpeedKmh > 1f) {
-                                                        currentSpeedKmh / 3.6f
-                                                    } else {
-                                                        speedKmh / 3.6f
-                                                    }
-                                                spoofViewModel.startDirectionsSpoof(
-                                                    origin = origin,
-                                                    destination = dest,
-                                                    speedMps = effectiveSpeed,
-                                                    transportMode = transportMode,
-                                                    destinationLabel = nextDestLabel,
-                                                    loopRoute = loopRoute,
-                                                )
-                                            }
-                                            else -> {
-                                                spoofViewModel.startStaticSpoof(dest, nextDestLabel)
-                                            }
-                                        }
-                                    },
-                                    enabled = canGoNext,
-                                    colors =
-                                        ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        ),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Navigation,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Go to New Destination")
-                                }
-                                if (!isAwaitingKeepSpoofing) {
-                                    TextButton(onClick = { spoofViewModel.stopSpoofing() }) {
-                                        Text("Stop", color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        onAction = { spoofViewModel.confirmBoardTransitVehicle() },
+                    )
                 }
             }
 
@@ -1079,132 +856,232 @@ fun MapScreen(
                 onInput = { spoofViewModel.updateJoystick(it.angle, it.magnitude, joySpeedKmh / 3.6f) },
             )
 
-            val fabInteraction = remember { MutableInteractionSource() }
-            val fabPressed by fabInteraction.collectIsPressedAsState()
-            val fabScale by animateFloatAsState(
-                targetValue = if (fabPressed) 0.96f else 1f,
-                animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
-                label = "fab_scale",
-            )
-
-            SmallFloatingActionButton(
-                onClick = {
-                    if (isSpoofing && currentSpoofedLocation != null) {
-                        cameraTarget = currentSpoofedLocation
-                        cameraZoom = 16f
-                        cameraNonce++
+            // Bottom Thumb Zone: Sleek Arrival Decision Dock OR Map Action Orbs + Start/Stop Pill
+            AnimatedVisibility(
+                visible = isSpoofing && hasReachedDestination,
+                enter =
+                    if (reducedMotion) {
+                        fadeIn(tween(0))
                     } else {
-                        mapViewModel.loadInitialLocation(forceCenter = true)
-                        originLatLng?.let {
-                            cameraTarget = it
-                            cameraZoom = 16f
-                            cameraNonce++
-                        }
-                    }
-                },
-                modifier =
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = 104.dp),
-                shape = CircleShape,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.primary,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-            ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "My Location", modifier = Modifier.size(24.dp))
-            }
-
-            if (isSpoofing && spoofMode != SpoofMode.STATIC) {
-                SmallFloatingActionButton(
-                    onClick = { spoofViewModel.togglePause() },
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomStart)
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, bottom = 104.dp),
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                ) {
-                    Icon(
-                        if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                        contentDescription = if (isPaused) "Resume" else "Pause",
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            } else if (hasChainableTarget) {
-                SmallFloatingActionButton(
-                    onClick = { spoofViewModel.stopSpoofing() },
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomStart)
-                            .navigationBarsPadding()
-                            .padding(start = 16.dp, bottom = 104.dp),
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                ) {
-                    Icon(
-                        Icons.Default.Stop,
-                        contentDescription = "Stop spoofing",
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-
-            val fabIsStop = isSpoofing && !hasChainableTarget
-
-            ExtendedFloatingActionButton(
-                onClick = onStartStop,
+                        slideInVertically(tween(260)) { it / 2 } + fadeIn(tween(220))
+                    },
+                exit =
+                    if (reducedMotion) {
+                        fadeOut(tween(0))
+                    } else {
+                        slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(160))
+                    },
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 96.dp)
-                        .scale(fabScale),
-                interactionSource = fabInteraction,
-                shape = CircleShape,
-                containerColor =
-                    if (fabIsStop) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                contentColor =
-                    if (fabIsStop) {
-                        MaterialTheme.colorScheme.onError
-                    } else {
-                        MaterialTheme.colorScheme.onPrimary
-                    },
-                elevation =
-                    FloatingActionButtonDefaults.elevation(
-                        defaultElevation = 4.dp,
-                        pressedElevation = 8.dp,
-                    ),
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 96.dp),
             ) {
-                Icon(
-                    if (fabIsStop) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = if (fabIsStop) "Stop" else "Start",
-                    modifier = Modifier.size(24.dp),
+                PostSpoofDecisionDock(
+                    isAwaitingKeepSpoofing = isAwaitingKeepSpoofing,
+                    compactByDefault = uiPrefs.compactPostSpoofHud,
+                    maskCoordinates = uiPrefs.maskCoordinates,
+                    lastArrivedMode = lastArrivedMode,
+                    currentLocation = currentSpoofedLocation ?: originLatLng,
+                    currentLocationLabel = originAddress,
+                    homePlace = homePlace,
+                    workPlace = workPlace,
+                    transportMode = transportMode,
+                    transitItineraries = transitItineraries,
+                    selectedTransitIndex = selectedTransitIndex,
+                    isLoadingTransit = isLoadingTransit,
+                    transitError = transitError,
+                    transitTimingMode = transitTimingMode,
+                    changeDestinationRequested = changeDestinationRequested,
+                    onConsumeChangeRequest = { spoofViewModel.consumeChangeDestinationRequest() },
+                    onSearchPlace = { mapViewModel.searchPlaces(it) },
+                    onSelectTimingMode = { mapViewModel.setTransitTimingMode(it) },
+                    onPreviewNextRoute = { origin, dest, mode ->
+                        mapViewModel.setOrigin(origin)
+                        mapViewModel.setTarget(dest, null)
+                        mapViewModel.setMode(mode)
+                        if (mode == SpoofMode.TRANSIT) {
+                            spoofViewModel.fetchTransitRoutes(origin, dest)
+                        } else if (mode == SpoofMode.DIRECTIONS) {
+                            spoofViewModel.fetchRoutePreview(origin, dest, transportMode)
+                        }
+                        cameraTarget = dest
+                        cameraZoom = 14.5f
+                        cameraNonce++
+                    },
+                    onKeepSpoofing = { spoofViewModel.confirmKeepSpoofing() },
+                    onStopSpoofing = requestStopSpoofing,
+                    onReverseRoute = { spoofViewModel.reverseActiveRoute() },
+                    onQuickWalkTo = { place ->
+                        val origin = currentSpoofedLocation ?: originLatLng ?: return@PostSpoofDecisionDock
+                        val dest = LatLng(place.latitude, place.longitude)
+                        mapViewModel.setOrigin(origin)
+                        mapViewModel.setTarget(dest, place.label)
+                        mapViewModel.setMode(SpoofMode.DIRECTIONS)
+                        mapViewModel.setTransportMode(TransportMode.WALK)
+                        spoofViewModel.startDirectionsSpoof(
+                            origin = origin,
+                            destination = dest,
+                            speedMps = 5f / 3.6f,
+                            transportMode = TransportMode.WALK,
+                            destinationLabel = place.label,
+                            loopRoute = false,
+                        )
+                    },
+                    onGoNext = { dest, label, mode ->
+                        val origin = currentSpoofedLocation ?: originLatLng ?: return@PostSpoofDecisionDock
+                        mapViewModel.setOrigin(origin)
+                        mapViewModel.setTarget(dest, label)
+                        mapViewModel.setMode(mode)
+                        when (mode) {
+                            SpoofMode.TRANSIT -> {
+                                val itinerary = transitItineraries.getOrNull(selectedTransitIndex)
+                                if (itinerary != null) {
+                                    spoofViewModel.startTransitSpoof(
+                                        itinerary = itinerary,
+                                        multiplier = transitMultiplier,
+                                        destinationLabel = label,
+                                        loopRoute = loopRoute,
+                                        timingMode = transitTimingMode,
+                                    )
+                                }
+                            }
+                            SpoofMode.DIRECTIONS -> {
+                                val effectiveSpeed =
+                                    if (speedMode == SpeedMode.CURRENT && currentSpeedKmh > 1f) {
+                                        currentSpeedKmh / 3.6f
+                                    } else {
+                                        speedKmh / 3.6f
+                                    }
+                                spoofViewModel.startDirectionsSpoof(
+                                    origin = origin,
+                                    destination = dest,
+                                    speedMps = effectiveSpeed,
+                                    transportMode = transportMode,
+                                    destinationLabel = label,
+                                    loopRoute = loopRoute,
+                                )
+                            }
+                            else -> {
+                                spoofViewModel.startStaticSpoof(dest, label)
+                            }
+                        }
+                    },
                 )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text =
-                        when {
-                            fabIsStop -> "Stop spoofing"
-                            hasChainableTarget && selectedMode == SpoofMode.TRANSIT && selectedTransitItinerary != null ->
-                                "Spoof new transit"
-                            hasChainableTarget && selectedMode == SpoofMode.TRANSIT -> "Find new transit"
-                            hasChainableTarget -> "Go to new destination"
-                            selectedMode == SpoofMode.TRANSIT && selectedTransitItinerary != null -> "Spoof transit"
-                            selectedMode == SpoofMode.TRANSIT -> "Find transit"
-                            else -> "Start spoofing"
-                        },
-                    style = MaterialTheme.typography.labelLarge,
+            }
+
+            if (!(isSpoofing && hasReachedDestination)) {
+                val fabInteraction = remember { MutableInteractionSource() }
+                val fabPressed by fabInteraction.collectIsPressedAsState()
+                val fabScale by animateFloatAsState(
+                    targetValue = if (fabPressed && !reducedMotion) 0.96f else 1f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 750f),
+                    label = "fab_scale",
                 )
+
+                CupertinoIconOrb(
+                    icon = Icons.Default.MyLocation,
+                    contentDescription = "My Location",
+                    onClick = {
+                        if (isSpoofing && currentSpoofedLocation != null) {
+                            cameraTarget = currentSpoofedLocation
+                            cameraZoom = 16f
+                            cameraNonce++
+                        } else {
+                            mapViewModel.loadInitialLocation(forceCenter = true)
+                            originLatLng?.let {
+                                cameraTarget = it
+                                cameraZoom = 16f
+                                cameraNonce++
+                            }
+                        }
+                    },
+                    tint = colors.accent,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 16.dp, bottom = 104.dp),
+                )
+
+                if (isSpoofing && spoofMode != SpoofMode.STATIC) {
+                    CupertinoIconOrb(
+                        icon = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        contentDescription = if (isPaused) "Resume" else "Pause",
+                        onClick = { spoofViewModel.togglePause() },
+                        tint = colors.accent,
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .navigationBarsPadding()
+                                .padding(start = 16.dp, bottom = 104.dp),
+                    )
+                } else if (hasChainableTarget) {
+                    CupertinoIconOrb(
+                        icon = Icons.Default.Stop,
+                        contentDescription = "Stop spoofing",
+                        onClick = requestStopSpoofing,
+                        tint = colors.negative,
+                        modifier =
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .navigationBarsPadding()
+                                .padding(start = 16.dp, bottom = 104.dp),
+                    )
+                }
+
+                val fabIsStop = isSpoofing && !hasChainableTarget
+                val fabLabel =
+                    when {
+                        fabIsStop -> "Stop spoofing"
+                        hasChainableTarget && selectedMode == SpoofMode.TRANSIT && selectedTransitItinerary != null ->
+                            "Spoof new transit"
+                        hasChainableTarget && selectedMode == SpoofMode.TRANSIT -> "Find new transit"
+                        hasChainableTarget -> "Go to new destination"
+                        selectedMode == SpoofMode.TRANSIT && selectedTransitItinerary != null -> "Spoof transit"
+                        selectedMode == SpoofMode.TRANSIT -> "Find transit"
+                        else -> "Start spoofing"
+                    }
+
+                CupertinoLiquidGlassSurface(
+                    shape = CircleShape,
+                    tintColor = if (fabIsStop) colors.negative else colors.accentFill,
+                    modifier =
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 96.dp)
+                            .scale(fabScale)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = fabInteraction,
+                                indication = null,
+                                onClick = onStartStop,
+                            ),
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .heightIn(min = 50.dp)
+                                .padding(horizontal = 22.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (fabIsStop) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            contentDescription = if (fabIsStop) "Stop" else "Start",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = fabLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.onAccent,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1223,6 +1100,7 @@ fun MapScreen(
             onDelete = { favoriteViewModel.delete(it) },
             onDismiss = { showFavoritesSheet = false },
             sheetState = favoritesSheetState,
+            maskCoordinates = uiPrefs.maskCoordinates,
         )
     }
 
@@ -1232,26 +1110,35 @@ fun MapScreen(
                 showSaveDialog = false
                 saveDialogName = ""
             },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Save Location") },
+            containerColor = colors.cardElevated,
+            title = { Text("Save Location", color = colors.textPrimary) },
             text = {
                 Column {
                     if (targetAddress.isNotBlank()) {
                         Text(
                             targetAddress,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = colors.textSecondary,
                         )
                         Spacer(Modifier.height(8.dp))
                     }
                     OutlinedTextField(
                         value = saveDialogName,
                         onValueChange = { saveDialogName = it },
-                        label = { Text("Label") },
-                        placeholder = { Text("e.g. Home, Work, Station") },
+                        label = { Text("Label", color = colors.textSecondary) },
+                        placeholder = { Text("e.g. Home, Work, Station", color = colors.textMuted) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
+                        shape = RoundedCornerShape(12.dp),
+                        colors =
+                            OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.inputBg,
+                                unfocusedContainerColor = colors.inputBg,
+                                focusedBorderColor = colors.accent,
+                                unfocusedBorderColor = colors.inputBorder,
+                                focusedTextColor = colors.textPrimary,
+                                unfocusedTextColor = colors.textPrimary,
+                            ),
                     )
                 }
             },
@@ -1266,13 +1153,40 @@ fun MapScreen(
                     )
                     showSaveDialog = false
                     saveDialogName = ""
-                }) { Text("Save") }
+                }) { Text("Save", color = colors.accent) }
             },
             dismissButton = {
                 TextButton(onClick = {
                     showSaveDialog = false
                     saveDialogName = ""
-                }) { Text("Cancel") }
+                }) { Text("Cancel", color = colors.textSecondary) }
+            },
+        )
+    }
+
+    if (showConfirmStopDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmStopDialog = false },
+            containerColor = colors.cardElevated,
+            title = { Text("Stop Spoofing?", color = colors.textPrimary) },
+            text = {
+                Text(
+                    "Your device will return to its real GPS location.",
+                    color = colors.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showConfirmStopDialog = false
+                    spoofViewModel.stopSpoofing()
+                }) {
+                    Text("Stop Spoofing", color = colors.negative)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmStopDialog = false }) {
+                    Text("Keep Spoofing", color = colors.accent)
+                }
             },
         )
     }
@@ -1331,11 +1245,113 @@ fun MapScreen(
             onDeleteRoutine = { routine -> spoofViewModel.deleteRoutine(routine) },
             onDismiss = { showRoutinesSheet = false },
             sheetState = routinesSheetState,
+            homePlace = homePlace,
+            dayTripStatus = dayTripStatus,
+            onStartDayTrip = { dest, destLabel, outMode, dwellMin, retMode ->
+                val origin = currentSpoofedLocation ?: originLatLng ?: dest
+                mapViewModel.setOrigin(origin)
+                mapViewModel.setTarget(dest, destLabel)
+                mapViewModel.setMode(SpoofMode.DIRECTIONS)
+                spoofViewModel.startDayTrip(
+                    origin = origin,
+                    destination = dest,
+                    destinationLabel = destLabel,
+                    outgoingMode = outMode,
+                    dwellMinutes = dwellMin,
+                    returnMode = retMode,
+                )
+            },
+            onCancelDayTrip = { spoofViewModel.cancelDayTrip() },
         )
     }
 
     if (showSetupDialog) {
         MockLocationSetupDialog(onDismiss = { spoofViewModel.dismissSetupDialog() })
+    }
+
+    pendingJumpWarning?.let { warning ->
+        val distKm = warning.distanceMeters / 1000.0
+        val estMin = (warning.estimatedTravelSeconds / 60L).coerceAtLeast(1L)
+        val destDesc =
+            warning.label?.takeIf { it.isNotBlank() }
+                ?: if (uiPrefs.maskCoordinates) {
+                    "Pinned Location (••.••••, ••.••••)"
+                } else {
+                    String.format(Locale.US, "%.4f, %.4f", warning.target.latitude, warning.target.longitude)
+                }
+
+        Dialog(onDismissRequest = { spoofViewModel.dismissJumpWarning() }) {
+            CupertinoLiquidGlassSurface(
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = colors.warning,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Impossible-Jump Guard",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                        )
+                    }
+                    Text(
+                        text =
+                            String.format(
+                                Locale.US,
+                                "Jumping %.1f km to %s takes ~%d min by %s. Instant teleporting can trigger cooldown or velocity checks.",
+                                distKm,
+                                destDesc,
+                                estMin,
+                                warning.recommendedMode.label.lowercase(Locale.US),
+                            ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    CupertinoPillButton(
+                        text = "Simulate ${warning.recommendedMode.label} (~${estMin}m)",
+                        icon = Icons.Default.Navigation,
+                        onClick = {
+                            mapViewModel.setOrigin(warning.origin)
+                            mapViewModel.setTarget(warning.target, warning.label)
+                            mapViewModel.setMode(SpoofMode.DIRECTIONS)
+                            mapViewModel.setTransportMode(warning.recommendedMode)
+                            spoofViewModel.simulateJumpInstead(warning.recommendedMode)
+                        },
+                        style = PillButtonStyle.PRIMARY,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CupertinoPillButton(
+                            text = "Cancel",
+                            onClick = { spoofViewModel.dismissJumpWarning() },
+                            style = PillButtonStyle.SECONDARY,
+                            compact = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CupertinoPillButton(
+                            text = "Teleport Anyway",
+                            onClick = { spoofViewModel.confirmJumpAnyway() },
+                            style = PillButtonStyle.DESTRUCTIVE,
+                            compact = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     pendingTeleportGuard?.let { (guardTarget, guardLabel, distMeters) ->
@@ -1344,12 +1360,25 @@ fun MapScreen(
         val walkMin = ((distKm / 5.0) * 60.0).toInt().coerceAtLeast(1)
         AlertDialog(
             onDismissRequest = { pendingTeleportGuard = null },
-            icon = { Icon(Icons.Default.Warning, null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Velocity Check: ${String.format("%.1f km", distKm)} Jump") },
+            containerColor = colors.cardElevated,
+            icon = { Icon(Icons.Default.Warning, null, tint = colors.negative) },
+            title = {
+                Text(
+                    String.format(Locale.US, "Velocity Check: %.1f km Jump", distKm),
+                    color = colors.textPrimary,
+                )
+            },
             text = {
                 Text(
-                    "Instant teleporting ${String.format("%.1f km", distKm)} in 1 second can flag velocity checks " +
-                        "(realistic drive ~$driveMin min, walk ~$walkMin min). Choose how to travel:",
+                    String.format(
+                        Locale.US,
+                        "Instant teleporting %.1f km in 1 second can flag velocity checks " +
+                            "(realistic drive ~%d min, walk ~%d min). Choose how to travel:",
+                        distKm,
+                        driveMin,
+                        walkMin,
+                    ),
+                    color = colors.textSecondary,
                 )
             },
             confirmButton = {
@@ -1360,7 +1389,7 @@ fun MapScreen(
                     mapViewModel.setMode(SpoofMode.TRANSIT)
                     pendingTeleportGuard = null
                 }) {
-                    Text("Switch to Transit")
+                    Text("Switch to Transit", color = colors.accent)
                 }
             },
             dismissButton = {
@@ -1372,17 +1401,413 @@ fun MapScreen(
                         mapViewModel.setMode(SpoofMode.DIRECTIONS)
                         pendingTeleportGuard = null
                     }) {
-                        Text("Use Route")
+                        Text("Use Route", color = colors.accent)
                     }
                     TextButton(onClick = {
                         mapViewModel.setTarget(guardTarget, guardLabel.takeIf { it.isNotBlank() })
                         spoofViewModel.startStaticSpoof(guardTarget, guardLabel)
                         pendingTeleportGuard = null
                     }) {
-                        Text("Jump Anyway", color = MaterialTheme.colorScheme.error)
+                        Text("Jump Anyway", color = colors.negative)
                     }
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun QuickPlaceGlassPill(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val colors = LocalSpooferColors.current
+    CupertinoLiquidGlassSurface(
+        shape = CircleShape,
+        isClear = true,
+        modifier =
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsHudPill(
+    location: LatLng?,
+    speedKmh: Float,
+    heading: Float,
+    speedUnitMph: Boolean,
+    maskCoordinates: Boolean,
+    followEnabled: Boolean,
+    onToggleFollow: () -> Unit,
+) {
+    val colors = LocalSpooferColors.current
+    val speedStr =
+        if (speedUnitMph) {
+            String.format(Locale.US, "%.0f mph", speedKmh * 0.621371f)
+        } else {
+            String.format(Locale.US, "%.0f km/h", speedKmh)
+        }
+    val coordStr =
+        when {
+            location == null -> "--"
+            maskCoordinates -> "••.•••, ••.•••"
+            else -> String.format(Locale.US, "%.4f, %.4f", location.latitude, location.longitude)
+        }
+    val followTag = if (followEnabled) "Follow" else "Free"
+
+    CupertinoLiquidGlassSurface(
+        shape = CircleShape,
+        isClear = true,
+        modifier =
+            Modifier
+                .heightIn(min = 34.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggleFollow),
+    ) {
+        Text(
+            text = "$coordStr · $speedStr · ${heading.toInt()}° · $followTag",
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun PostSpoofDecisionDock(
+    isAwaitingKeepSpoofing: Boolean,
+    compactByDefault: Boolean,
+    maskCoordinates: Boolean,
+    lastArrivedMode: SpoofMode?,
+    currentLocation: LatLng?,
+    currentLocationLabel: String,
+    homePlace: PinnedPlace?,
+    workPlace: PinnedPlace?,
+    transportMode: TransportMode,
+    transitItineraries: List<TransitItinerary>,
+    selectedTransitIndex: Int,
+    isLoadingTransit: Boolean,
+    transitError: String?,
+    transitTimingMode: TransitTimingMode,
+    changeDestinationRequested: Boolean,
+    onConsumeChangeRequest: () -> Unit,
+    onSearchPlace: suspend (String) -> List<com.spooferpro.data.PlaceSuggestion>,
+    onSelectTimingMode: (TransitTimingMode) -> Unit,
+    onPreviewNextRoute: (LatLng, LatLng, SpoofMode) -> Unit,
+    onKeepSpoofing: () -> Unit,
+    onStopSpoofing: () -> Unit,
+    onReverseRoute: () -> Unit,
+    onQuickWalkTo: (PinnedPlace) -> Unit,
+    onGoNext: (LatLng, String, SpoofMode) -> Unit,
+) {
+    val colors = LocalSpooferColors.current
+    val reducedMotion = LocalReducedMotion.current
+    var showNextDrawer by remember(compactByDefault) { mutableStateOf(!compactByDefault) }
+    var nextDestQuery by remember { mutableStateOf("") }
+    var nextDestLatLng by remember { mutableStateOf<LatLng?>(null) }
+    var nextDestLabel by remember { mutableStateOf("") }
+    var nextTravelMode by remember(lastArrivedMode) {
+        mutableStateOf(
+            when (lastArrivedMode) {
+                SpoofMode.TRANSIT -> SpoofMode.TRANSIT
+                SpoofMode.DIRECTIONS -> SpoofMode.DIRECTIONS
+                else -> SpoofMode.DIRECTIONS
+            },
+        )
+    }
+
+    LaunchedEffect(changeDestinationRequested) {
+        if (changeDestinationRequested) {
+            nextDestQuery = ""
+            nextDestLatLng = null
+            nextDestLabel = ""
+            showNextDrawer = true
+            onConsumeChangeRequest()
+        }
+    }
+
+    val locationSummary =
+        currentLocationLabel.ifBlank {
+            currentLocation?.let {
+                if (maskCoordinates) {
+                    "Pinned Location (••.••••, ••.••••)"
+                } else {
+                    String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)
+                }
+            } ?: "Arrived Location"
+        }
+
+    CupertinoLiquidGlassSurface(
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (isAwaitingKeepSpoofing) colors.warning else colors.positive),
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text =
+                            if (isAwaitingKeepSpoofing) {
+                                "Arrived — Hold Position?"
+                            } else {
+                                "Holding at Destination"
+                            },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = locationSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                CupertinoPillButton(
+                    text = if (showNextDrawer) "Hide" else "Next…",
+                    icon = if (showNextDrawer) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                    onClick = { showNextDrawer = !showNextDrawer },
+                    style = PillButtonStyle.TINTED,
+                    compact = true,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isAwaitingKeepSpoofing) {
+                    CupertinoPillButton(
+                        text = "Keep",
+                        icon = Icons.Default.Check,
+                        onClick = onKeepSpoofing,
+                        style = PillButtonStyle.PRIMARY,
+                        compact = true,
+                    )
+                }
+                if (lastArrivedMode == SpoofMode.DIRECTIONS || lastArrivedMode == SpoofMode.TRANSIT) {
+                    CupertinoPillButton(
+                        text = "Reverse",
+                        icon = Icons.Default.Repeat,
+                        onClick = onReverseRoute,
+                        style = PillButtonStyle.SECONDARY,
+                        compact = true,
+                    )
+                }
+                homePlace?.let { home ->
+                    CupertinoPillButton(
+                        text = "Walk Home",
+                        icon = Icons.AutoMirrored.Filled.DirectionsWalk,
+                        onClick = { onQuickWalkTo(home) },
+                        style = PillButtonStyle.SECONDARY,
+                        compact = true,
+                    )
+                }
+                workPlace?.let { work ->
+                    CupertinoPillButton(
+                        text = work.label.substringBefore(",").take(12),
+                        icon = Icons.Default.Work,
+                        onClick = { onQuickWalkTo(work) },
+                        style = PillButtonStyle.SECONDARY,
+                        compact = true,
+                    )
+                }
+                CupertinoPillButton(
+                    text = "Stop",
+                    icon = Icons.Default.Stop,
+                    onClick = onStopSpoofing,
+                    style = PillButtonStyle.DESTRUCTIVE,
+                    compact = true,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showNextDrawer,
+                enter =
+                    if (reducedMotion) {
+                        fadeIn(tween(0))
+                    } else {
+                        expandVertically(tween(220)) + fadeIn(tween(180))
+                    },
+                exit =
+                    if (reducedMotion) {
+                        fadeOut(tween(0))
+                    } else {
+                        shrinkVertically(tween(180)) + fadeOut(tween(140))
+                    },
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    CupertinoGroupedCard {
+                        LocationInputField(
+                            value = nextDestQuery,
+                            onValueChange = {
+                                nextDestQuery = it
+                                if (it != nextDestLabel) nextDestLatLng = null
+                            },
+                            onLocationSelected = { latLng, label ->
+                                nextDestQuery = label
+                                nextDestLatLng = latLng
+                                nextDestLabel = label
+                                currentLocation?.let { origin ->
+                                    onPreviewNextRoute(origin, latLng, nextTravelMode)
+                                }
+                            },
+                            placeholder = "Where next?",
+                            onSearch = onSearchPlace,
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Place,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    val nextModes = listOf(SpoofMode.TRANSIT, SpoofMode.DIRECTIONS, SpoofMode.STATIC)
+                    CupertinoSegmentedControl(
+                        options = nextModes,
+                        selected = nextTravelMode,
+                        onSelect = { modeOption ->
+                            nextTravelMode = modeOption
+                            val origin = currentLocation
+                            val dest = nextDestLatLng
+                            if (origin != null && dest != null) {
+                                onPreviewNextRoute(origin, dest, modeOption)
+                            }
+                        },
+                        label = { m ->
+                            when (m) {
+                                SpoofMode.TRANSIT -> "Transit"
+                                SpoofMode.DIRECTIONS -> "Route ($transportMode)"
+                                else -> "Static"
+                            }
+                        },
+                    )
+
+                    if (nextTravelMode == SpoofMode.TRANSIT) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            TransitTimingMode.entries.forEach { timingOption ->
+                                FilterChip(
+                                    selected = transitTimingMode == timingOption,
+                                    onClick = { onSelectTimingMode(timingOption) },
+                                    label = { Text(timingOption.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors =
+                                        FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.accentSoft,
+                                            selectedLabelColor = colors.accent,
+                                        ),
+                                )
+                            }
+                        }
+                    }
+
+                    if (nextTravelMode == SpoofMode.TRANSIT && nextDestLatLng != null) {
+                        Spacer(Modifier.height(6.dp))
+                        if (isLoadingTransit) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Finding transit routes...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        } else {
+                            val previewItin = transitItineraries.getOrNull(selectedTransitIndex)
+                            if (previewItin != null) {
+                                val mins = (previewItin.durationSeconds / 60).coerceAtLeast(1)
+                                Text(
+                                    "Ready: $mins min (${previewItin.source})",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.positive,
+                                )
+                            } else if (transitError != null) {
+                                Text(
+                                    transitError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.negative,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    val canGoNext =
+                        nextDestLatLng != null &&
+                            (nextTravelMode != SpoofMode.TRANSIT || transitItineraries.isNotEmpty())
+                    CupertinoPillButton(
+                        text = "Go to Destination",
+                        icon = Icons.Default.Navigation,
+                        enabled = canGoNext,
+                        onClick = {
+                            val dest = nextDestLatLng ?: return@CupertinoPillButton
+                            onGoNext(dest, nextDestLabel, nextTravelMode)
+                        },
+                        style = PillButtonStyle.PRIMARY,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
     }
 }
